@@ -23,3 +23,4 @@ Thumbs.db
 # Local runtime artifacts
 knowledge_base/
 .playwright-cli/
+/.dsh
