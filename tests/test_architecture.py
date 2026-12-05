@@ -95,10 +95,10 @@ def test_every_tool_is_annotated(registered):
     assert not missing, f"tools registered without annotations: {missing}"
 
     no_read_only = [
-        name for name, ann in annotations.items() if ann.read_only_hint is None
+        name for name, ann in annotations.items() if ann.readOnlyHint is None
     ]
     assert not no_read_only, (
-        f"annotations without an explicit read_only_hint: {no_read_only}"
+        f"annotations without an explicit readOnlyHint: {no_read_only}"
     )
 
 
@@ -109,7 +109,7 @@ def test_destructive_tools_are_marked(registered):
     for name, ann in annotations.items():
         action = name.split("_")[-1]
         if action in ("delete", "remove", "cancel"):
-            if not ann.destructive_hint or ann.read_only_hint:
+            if not ann.destructiveHint or ann.readOnlyHint:
                 wrong.append(name)
     assert not wrong, f"destructive tools not marked as such: {wrong}"
 
@@ -119,9 +119,35 @@ def test_read_tools_do_not_mutate_flags(registered):
     _, annotations = registered
     wrong = [
         name for name, ann in annotations.items()
-        if ann.read_only_hint and ann.destructive_hint
+        if ann.readOnlyHint and ann.destructiveHint
     ]
     assert not wrong, f"tools marked both read-only and destructive: {wrong}"
+
+
+def test_annotations_survive_serialisation():
+    """The hints must reach the client under their protocol names.
+
+    Passing snake_case keyword arguments to `ToolAnnotations` does not raise —
+    `extra="allow"` stores them beside the real fields — so the presets can look
+    correct in Python while every tool ships with `readOnlyHint: null`. This
+    asserts the serialised form a client actually reads.
+    """
+    from tests.conftest import FakeMCP
+    from src.tools._annotations import DESTROY, READ, WRITE, WRITE_IDEMPOTENT
+
+    for preset in (READ, WRITE, WRITE_IDEMPOTENT, DESTROY):
+        payload = preset.model_dump(by_alias=True, exclude_none=True)
+        assert "readOnlyHint" in payload, (
+            f"{preset!r} serialises to {payload}, which carries no readOnlyHint"
+        )
+        leftovers = {
+            key for key in preset.model_extra or {}
+            if key in ("read_only_hint", "destructive_hint", "idempotent_hint")
+        }
+        assert not leftovers, (
+            f"snake_case names landed in model_extra instead of the real fields: "
+            f"{leftovers}"
+        )
 
 
 def test_layers_register_in_tree_order():
