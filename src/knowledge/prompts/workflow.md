@@ -36,7 +36,7 @@ This guide describes the typical workflow for creating and running COMSOL simula
                         ▼
 ┌───────────────────────────────────────────────────────────────────────┐
 │  Create Geometry                                                      │
-│  geometry_add_block(size=["L", "W", "T"])                             │
+│  geometry_add_feature(feature_type="Block", size=["L", "W", "T"])                             │
 │  geometry_build()                                                     │
 └───────────────────────────────────────────────────────────────────────┘
 │                                                                       │
@@ -100,7 +100,7 @@ generating the mesh.
 │  Solve                                                  │
 │  study_solve("stationary")                              │
 │  or                                                     │
-│  study_solve_async("time_dependent")                    │
+│  study_solve("time_dependent", wait=False)                    │
 │  study_progress()                                       │
 └─────────────────────────────────────────────────────────┘
 │                                                         │
@@ -108,7 +108,7 @@ generating the mesh.
 ┌─────────────────────────────────────────────────────────┐
 │  Evaluate Results                                       │
 │  result_evaluate("T", "K")                              │
-│  result_global_evaluate("ht.Tmax", "K")                 │
+│  result_evaluate("ht.Tmax", "K", scalar=True)                 │
 └─────────────────────────────────────────────────────────┘
 │                                                         │
                         ▼
@@ -137,7 +137,7 @@ global_parameter_set("dielectric_constant", "4.5")
 study_solve("stationary")
 
 # 4. Evaluate
-C = result_global_evaluate("2*es.intWe/U^2", "pF")
+C = result_evaluate("2*es.intWe/U^2", "pF", scalar=True)
 E_max = result_evaluate("es.normE", "V/m")
 
 # 5. Save version
@@ -157,8 +157,8 @@ global_parameter_set("heat_flux", "1000[W/m^2]")
 global_parameter_set("convection_coeff", "15[W/(m^2*K)]")
 
 # 3. Geometry
-geometry_add_block(size=[0.1, 0.1, 0.01])  # Base
-geometry_add_block(position=[0.01, 0.01, 0.01], size=[0.02, 0.02, 0.05])  # Fin
+geometry_add_feature(feature_type="Block", size=[0.1, 0.1, 0.01])  # Base
+geometry_add_feature(feature_type="Block", position=[0.01, 0.01, 0.01], size=[0.02, 0.02, 0.05])  # Fin
 # Add more fins...
 geometry_build()
 
@@ -172,7 +172,7 @@ mesh_create()
 study_solve()
 
 # 6. Results
-T_max = result_global_evaluate("ht.Tmax", "K")
+T_max = result_evaluate("ht.Tmax", "K", scalar=True)
 result_export("temperature", "temp_distribution.png")
 ```
 
@@ -198,7 +198,7 @@ study_solve()
 
 # 5. Evaluate
 stress = result_evaluate("solid.mises", "MPa")
-displacement = result_global_evaluate("solid.maxDisp", "mm")
+displacement = result_evaluate("solid.maxDisp", "mm", scalar=True)
 ```
 
 ### Pressure Acoustics in a 2D Duct
@@ -217,11 +217,12 @@ global_parameter_set("duct_length", "1[m]")
 global_parameter_set("duct_height", "0.1[m]")
 global_parameter_set("inlet_velocity", "0.01[m/s]")
 
-geometry_add_rectangle(
+geometry_add_feature(
+    feature_type="Rectangle",
     position=[0, 0],
     size=["duct_length", "duct_height"],
     geometry_name="geom1",
-    component_name="comp1"
+    component_name="comp1",
 )
 geometry_build(geometry_name="geom1")
 
@@ -299,11 +300,12 @@ global_parameter_set("domain_width", "1[m]")
 global_parameter_set("domain_height", "1[m]")
 global_parameter_set("source", "1")
 
-geometry_add_rectangle(
+geometry_add_feature(
+    feature_type="Rectangle",
     position=[0, 0],
     size=["domain_width", "domain_height"],
     geometry_name="geom1",
-    component_name="comp1"
+    component_name="comp1",
 )
 geometry_build(geometry_name="geom1")
 
@@ -392,7 +394,7 @@ study_solve("parametric")
 
 # 4. Analyze results
 for i in range(1, 6):
-    C = result_global_evaluate("2*es.intWe/U^2", "pF", outer=i)
+    C = result_evaluate("2*es.intWe/U^2", "pF", outer=i, scalar=True)
     print(f"Spacing {i}mm: C = {C:.3f} pF")
 
 # 5. Export
@@ -406,7 +408,7 @@ result_export("sweep_data", "parametric_results.txt")
 model_load("transient_heat.mph")
 
 # 2. Solve asynchronously
-study_solve_async("time_dependent")
+study_solve("time_dependent", wait=False)
 
 # 3. Monitor progress
 while True:
@@ -419,7 +421,7 @@ while True:
 # 4. Analyze time history
 indices, times = result_inner_values("time_dependent")
 for t, idx in zip(times[-5:], indices[-5:]):  # Last 5 time steps
-    T_max = result_global_evaluate("ht.Tmax", "K", inner=idx)
+    T_max = result_evaluate("ht.Tmax", "K", inner=idx, scalar=True)
     print(f"t={t}s: T_max={T_max:.1f}K")
 ```
 
@@ -430,7 +432,7 @@ for t, idx in zip(times[-5:], indices[-5:]):  # Last 5 time steps
 model_create("thermal_stress_analysis")
 
 # 2. Geometry
-geometry_add_cylinder(radius="r", height="h")
+geometry_add_feature(feature_type="Cylinder", radius="r", height="h")
 geometry_build()
 
 # 3. Add multiple physics

@@ -72,6 +72,55 @@ def _create_primitive(geom, feature_type: str, prefix: str,
     return result
 
 
+def _primitive_properties(feature_type: str,
+                          position: Optional[Sequence] = None,
+                          size: Optional[Sequence] = None,
+                          radius: Optional[float] = None,
+                          height: Optional[float] = None,
+                          properties: Optional[dict] = None) -> dict:
+    """Translate the primitive shorthand arguments into COMSOL property values.
+
+    The five primitives that used to have a tool each differed only in which
+    property names they wrote, so the mapping lives here instead of being copied
+    into five bodies: ``pos`` is a coordinate list, ``size`` a list of lengths,
+    ``r`` a radius and ``h`` a height. Types without a shorthand — Polygon,
+    Chamfer, Fillet, booleans — take only ``properties``.
+
+    Values are stringified because COMSOL properties are expression strings, and
+    the shorthand is applied first so an explicit ``properties`` entry wins.
+    """
+    kind = (feature_type or "").strip().lower()
+    shorthand: dict = {}
+
+    if position is not None:
+        # A Circle is a 2D primitive even inside a 3D work plane, and COMSOL
+        # rejects a third coordinate on it, so `pos` is only written when the
+        # caller supplied exactly the two coordinates it takes.
+        if kind != "circle" or len(position) == 2:
+            shorthand["pos"] = [str(value) for value in position]
+    if radius is not None:
+        shorthand["r"] = str(radius)
+    if height is not None:
+        shorthand["h"] = str(height)
+    if size is not None:
+        if kind == "block":
+            shorthand["size"] = [str(value) for value in size]
+        elif kind == "rectangle":
+            shorthand["size"] = [str(value) for value in size]
+        else:
+            # `size` means different property names on other types, so guessing
+            # would set a property COMSOL does not have. Say so instead.
+            raise ValueError(
+                f"`size` is shorthand for Block and Rectangle only; "
+                f"'{feature_type}' needs an explicit properties dict. "
+                f'Call catalog_properties("geometry", "{feature_type}").'
+            )
+
+    merged = dict(shorthand)
+    merged.update(properties or {})
+    return merged
+
+
 # ---------------------------------------------------------------------------
 # Sequences
 # ---------------------------------------------------------------------------
@@ -507,27 +556,36 @@ def register(mcp: FastMCP) -> None:
     @mcp.tool(annotations=WRITE)
     def geometry_add_feature(
         feature_type: str,
+        position: Optional[Sequence] = None,
+        size: Optional[Sequence] = None,
+        radius: Optional[float] = None,
+        height: Optional[float] = None,
+        properties: Optional[dict] = None,
         geometry_name: Optional[str] = None,
         component_name: Optional[str] = None,
         feature_name: Optional[str] = None,
-        properties: Optional[dict] = None,
         model_name: Optional[str] = None,
     ) -> dict:
         """Create any geometry feature and set its properties.
 
-        This is the escape hatch for every primitive without a dedicated tool.
-        Common types: Block, Cylinder, Sphere, Cone, Rectangle, Circle, Polygon,
-        WorkPlane, Union, Intersection, Difference, Import, Chamfer, Fillet.
-        ``catalog_layer("geometry")`` lists the full set for this install, and
-        ``catalog_properties("geometry", TYPE)`` lists the property names.
+        One tool for all 135 geometry types on this install. ``catalog_layer
+        ("geometry")`` lists them; ``catalog_properties("geometry", TYPE)`` lists
+        the property names of one.
+
+        Block, Cylinder, Sphere, Cone, Rectangle and Circle take the shorthand
+        arguments below. For anything else — Polygon, WorkPlane, Chamfer, Fillet,
+        a boolean — pass ``properties`` directly, because the required property
+        names differ per type.
 
         Args:
             feature_type: COMSOL geometry feature type
-            geometry_name: Geometry tag (default: first geometry)
-            component_name: Component tag (default: first component)
-            feature_name: Feature tag (auto-generated when omitted)
-            properties: ``{property: value}`` applied after creation
-            model_name: Model name (default: current model)
+            position: Block/Cylinder/Cone origin, Sphere/Circle centre, Rectangle
+                corner — ``[x, y]`` in 2D, ``[x, y, z]`` in 3D
+            size: Block ``[width, depth, height]``, Rectangle ``[width, height]``
+            radius: Sphere, Circle, Cylinder and Cone radius
+            height: Cylinder and Cone height
+            properties: Raw ``{property: value}``, applied after the shorthand
+                arguments and overriding them
 
         Returns:
             Created feature; rejected properties are reported, not swallowed.
@@ -535,188 +593,15 @@ def register(mcp: FastMCP) -> None:
         model, error = require_model(model_name)
         if error:
             return error
+        try:
+            merged = _primitive_properties(feature_type, position, size, radius,
+                                           height, properties)
+        except ValueError as exc:
+            return fail(str(exc))
         return geometry_add_feature_core(
             model, feature_type, geometry_name=geometry_name,
             component_name=component_name, feature_name=feature_name,
-            properties=properties,
-        )
-
-    @mcp.tool(annotations=WRITE)
-    def geometry_add_block(
-        position: Sequence[float] = (0, 0, 0),
-        size: Sequence[float] = (1, 1, 1),
-        geometry_name: Optional[str] = None,
-        component_name: Optional[str] = None,
-        feature_name: Optional[str] = None,
-        model_name: Optional[str] = None,
-    ) -> dict:
-        """Add a block (rectangular cuboid) in 3D.
-
-        Sizes are COMSOL expressions, so parameters work directly:
-        ``size=["L", "W", "T"]``.
-
-        Args:
-            position: Base position [x, y, z]
-            size: [width, depth, height]
-            geometry_name: Geometry tag (default: first geometry)
-            component_name: Component tag (default: first component)
-            feature_name: Feature tag (auto-generated when omitted)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created block.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        geometry, message = _with_geometry(model, geometry_name, component_name)
-        if message:
-            return message
-        return _create_primitive(
-            geometry, "Block", "blk", feature_name,
-            {"pos": [str(p) for p in position], "size": [str(s) for s in size]},
-            extra={"position": list(position), "size": list(size)},
-        )
-
-    @mcp.tool(annotations=WRITE)
-    def geometry_add_cylinder(
-        position: Sequence[float] = (0, 0, 0),
-        radius: float = 0.5,
-        height: float = 1.0,
-        geometry_name: Optional[str] = None,
-        component_name: Optional[str] = None,
-        feature_name: Optional[str] = None,
-        model_name: Optional[str] = None,
-    ) -> dict:
-        """Add a cylinder in 3D.
-
-        Args:
-            position: Center of the base [x, y, z]
-            radius: Radius
-            height: Height
-            geometry_name: Geometry tag (default: first geometry)
-            component_name: Component tag (default: first component)
-            feature_name: Feature tag (auto-generated when omitted)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created cylinder.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        geometry, message = _with_geometry(model, geometry_name, component_name)
-        if message:
-            return message
-        return _create_primitive(
-            geometry, "Cylinder", "cyl", feature_name,
-            {"pos": [str(p) for p in position], "r": str(radius),
-             "h": str(height)},
-            extra={"position": list(position), "radius": radius, "height": height},
-        )
-
-    @mcp.tool(annotations=WRITE)
-    def geometry_add_sphere(
-        position: Sequence[float] = (0, 0, 0),
-        radius: float = 0.5,
-        geometry_name: Optional[str] = None,
-        component_name: Optional[str] = None,
-        feature_name: Optional[str] = None,
-        model_name: Optional[str] = None,
-    ) -> dict:
-        """Add a sphere in 3D.
-
-        Args:
-            position: Center [x, y, z]
-            radius: Radius
-            geometry_name: Geometry tag (default: first geometry)
-            component_name: Component tag (default: first component)
-            feature_name: Feature tag (auto-generated when omitted)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created sphere.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        geometry, message = _with_geometry(model, geometry_name, component_name)
-        if message:
-            return message
-        return _create_primitive(
-            geometry, "Sphere", "sph", feature_name,
-            {"pos": [str(p) for p in position], "r": str(radius)},
-            extra={"position": list(position), "radius": radius},
-        )
-
-    @mcp.tool(annotations=WRITE)
-    def geometry_add_rectangle(
-        position: Sequence[float] = (0, 0),
-        size: Sequence[float] = (1, 1),
-        geometry_name: Optional[str] = None,
-        component_name: Optional[str] = None,
-        feature_name: Optional[str] = None,
-        model_name: Optional[str] = None,
-    ) -> dict:
-        """Add a rectangle in 2D (or in a work plane).
-
-        Args:
-            position: Base position [x, y]
-            size: [width, height]
-            geometry_name: Geometry tag (default: first geometry)
-            component_name: Component tag (default: first component)
-            feature_name: Feature tag (auto-generated when omitted)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created rectangle.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        geometry, message = _with_geometry(model, geometry_name, component_name)
-        if message:
-            return message
-        return _create_primitive(
-            geometry, "Rectangle", "r", feature_name,
-            {"pos": [str(p) for p in position], "size": [str(s) for s in size]},
-            extra={"position": list(position), "size": list(size)},
-        )
-
-    @mcp.tool(annotations=WRITE)
-    def geometry_add_circle(
-        position: Sequence[float] = (0, 0),
-        radius: float = 0.5,
-        geometry_name: Optional[str] = None,
-        component_name: Optional[str] = None,
-        feature_name: Optional[str] = None,
-        model_name: Optional[str] = None,
-    ) -> dict:
-        """Add a circle in 2D (or in a work plane).
-
-        Args:
-            position: Center [x, y]
-            radius: Radius
-            geometry_name: Geometry tag (default: first geometry)
-            component_name: Component tag (default: first component)
-            feature_name: Feature tag (auto-generated when omitted)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created circle.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        geometry, message = _with_geometry(model, geometry_name, component_name)
-        if message:
-            return message
-        properties = {"r": str(radius)}
-        if len(position) == 2:
-            properties["pos"] = [str(p) for p in position]
-        return _create_primitive(
-            geometry, "Circle", "c", feature_name, properties,
-            extra={"position": list(position), "radius": radius},
+            properties=merged,
         )
 
     @mcp.tool(annotations=WRITE)

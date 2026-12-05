@@ -233,11 +233,11 @@ comsol_mcp/
 | `geometry_list` | 列出几何序列 |
 | `geometry_create` | 新建几何序列 |
 | `geometry_add_feature` | 添加任意几何特征并设属性 |
-| `geometry_add_block` | 添加长方体 |
-| `geometry_add_cylinder` | 添加圆柱 |
-| `geometry_add_sphere` | 添加球 |
-| `geometry_add_rectangle` | 添加 2D 矩形 |
-| `geometry_add_circle` | 添加 2D 圆 |
+| `geometry_add_feature` | 添加长方体 |
+| `geometry_add_feature` | 添加圆柱 |
+| `geometry_add_feature` | 添加球 |
+| `geometry_add_feature` | 添加 2D 矩形 |
+| `geometry_add_feature` | 添加 2D 圆 |
 | `geometry_boolean_union` | 布尔并集 |
 | `geometry_boolean_difference` | 布尔差集 |
 | `geometry_import` | 导入 CAD 文件 |
@@ -303,7 +303,7 @@ comsol_mcp/
 | `study_create` | 建研究及其求解步骤 |
 | `study_sweep_setup` | 给研究加参数化扫描 |
 | `study_solve` | 求解，阻塞或后台 |
-| `study_solve_async` | 启动后台求解 |
+| `study_solve` | 启动后台求解 |
 | `study_progress` | 查询后台求解状态 |
 | `study_cancel` | 请求取消 |
 | `study_wait` | 等待后台求解结束 |
@@ -317,7 +317,7 @@ comsol_mcp/
 | 工具 | 说明 |
 |------|------|
 | `result_evaluate` | 在数据集上求表达式 |
-| `result_global_evaluate` | 求全局表达式为标量 |
+| `result_evaluate` | 求全局表达式为标量 |
 | `result_inner_values` | 内层解取值（时间步） |
 | `result_outer_values` | 外层解取值（扫描工况） |
 | `result_interpolate` | 在任意坐标处求值 |
@@ -326,9 +326,9 @@ comsol_mcp/
 | `result_node_set` | 设结果节点属性 |
 | `result_node_delete` | 删除结果节点 |
 | `result_export` | 运行导出节点（数据或图片） |
-| `result_exports_list` | 列出导出节点 |
-| `result_plots_list` | 列出绘图节点 |
-| `result_datasets` | 列出数据集 |
+| `result_list` | 列出导出节点 |
+| `result_list` | 列出绘图节点 |
+| `result_list` | 列出数据集 |
 
 ### 离线目录 Catalog（7）
 
@@ -362,8 +362,7 @@ comsol_mcp/
 | `docs_troubleshoot` | 常见故障排查 |
 | `docs_best_practices` | 某个方向的最佳实践 |
 | `docs_pdf_search` | 在 COMSOL 手册中语义检索 |
-| `docs_pdf_status` | 检索索引状态 |
-| `docs_pdf_modules` | 可检索的文档模块 |
+| `docs_pdf_status` | 检索索引状态与覆盖的文档模块 |
 
 
 ## 📚 使用示例
@@ -390,8 +389,8 @@ session_start(cores=4)
 model_create("chip_tsv")
 model_create_component(space_dimension=3)
 global_parameter_set("k_si", "130[W/(m*K)]")
-geometry_add_block(...)              # 芯片本体
-geometry_add_cylinder(...)           # TSV
+geometry_add_feature(feature_type="Block", ...)              # 芯片本体
+geometry_add_feature(feature_type="Cylinder", ...)           # TSV
 geometry_boolean_difference("blk1", ["cyl1"])
 material_assign("Silicon")
 physics_add(physics_type="HeatTransfer")
@@ -402,7 +401,7 @@ physics_boundary_create("ht", [
 mesh_create()
 study_create("Stationary")
 study_solve()
-result_global_evaluate("max(T)")
+result_evaluate("max(T)", scalar=True)
 ```
 
 ### 示例 2：微混合器流体仿真
@@ -424,7 +423,7 @@ result_global_evaluate("max(T)")
 **工具序列**:
 ```
 model_create_component(space_dimension=3)
-geometry_add_block(size=["600[um]", "100[um]", "50[um]"])
+geometry_add_feature(feature_type="Block", size=["600[um]", "100[um]", "50[um]"])
 geometry_selection_create_sides(x_min="0", x_max="600[um]",
                                 y_min="0", y_max="100[um]")
 material_assign("Water")
@@ -437,7 +436,7 @@ physics_boundary_create("spf", [
 ])
 mesh_create()
 study_solve()
-result_global_evaluate("spf.U")
+result_evaluate("spf.U", scalar=True)
 ```
 
 ## 📝 关键技术说明

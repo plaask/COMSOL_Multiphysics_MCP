@@ -380,12 +380,24 @@ def test_add_feature_unknown_geometry_reports_error(monkeypatch):
 def test_add_circle_creates_the_java_feature(monkeypatch):
     component, tools = build_tools(monkeypatch)
 
-    result = tools["geometry_add_circle"](position=[0, 0], radius=0.25)
+    result = tools["geometry_add_feature"](
+        feature_type="Circle", position=[0, 0], radius=0.25
+    )
 
     assert result["success"] is True, result
     assert result["feature"]["type"] == "Circle"
     feature = next(iter(component.geom().items[0].features.items.values()))
     assert feature.props["r"] == "0.25"
+
+
+def test_shorthand_rejects_size_on_a_type_it_does_not_fit(monkeypatch):
+    """`size` means a different property on every type, so it is not guessed."""
+    _, tools = build_tools(monkeypatch)
+
+    result = tools["geometry_add_feature"](feature_type="Polygon", size=[1, 2])
+
+    assert result["success"] is False
+    assert "size" in result["error"]
 
 
 def test_import_sets_the_filename(monkeypatch):

@@ -540,10 +540,11 @@ def get_pdf_search_status() -> dict:
     try:
         processor = PDFProcessor(DEFAULT_PDF_DIR)
         modules = processor.get_available_modules()
+        # The full entry, not just the name: this report is the only place a
+        # caller can discover which manuals are available for a module filter,
+        # so truncating it to 20 names would lose the file counts.
         result["pdf_modules_available"] = len(modules)
-        result["modules"] = [m["name"] for m in modules[:20]]
-        if len(modules) > 20:
-            result["modules"].append(f"... and {len(modules) - 20} more")
+        result["modules"] = modules
     except Exception as e:
         result["pdf_error"] = str(e)
     
@@ -689,15 +690,6 @@ def register_knowledge_tools(mcp: FastMCP) -> None:
 
         Returns:
             Whether the knowledge base is built, how many documents it holds, and
-            which modules are indexed.
+            every documentation module available for search.
         """
         return get_pdf_search_status()
-
-    @mcp.tool(annotations=READ)
-    def docs_pdf_modules() -> dict:
-        """List the COMSOL documentation modules available for PDF search.
-
-        Returns:
-            Module names with their file counts.
-        """
-        return get_pdf_list_modules()

@@ -354,6 +354,20 @@ def export_core(model, node_name: Optional[str] = None,
     )
 
 
+def list_core(model, kind: str) -> dict:
+    """List one kind of Results-domain node."""
+    kind = (kind or "").strip().lower()
+    if kind == "datasets":
+        return datasets_list_core(model)
+    if kind == "plots":
+        return plots_list_core(model)
+    if kind == "exports":
+        return exports_list_core(model)
+    return fail(
+        f"kind must be 'datasets', 'plots' or 'exports', got '{kind}'."
+    )
+
+
 def exports_list_core(model) -> dict:
     """List the export nodes defined in the model."""
     try:
@@ -395,9 +409,14 @@ def register(mcp: FastMCP) -> None:
         dataset: Optional[str] = None,
         inner: Optional[Union[int, str, list]] = None,
         outer: Optional[Union[int, list]] = None,
+        scalar: bool = False,
         model_name: Optional[str] = None,
     ) -> dict:
         """Evaluate an expression on a solution dataset.
+
+        Field expressions return an array over the dataset's nodes; set
+        ``scalar=True`` for an operator call or derived value that reduces to one
+        number, e.g. ``intop1(T)``, ``maxop1(T)``, ``2*es.intWe/U^2``.
 
         Args:
             expression: Expression or list, e.g. "es.normE" or
@@ -406,42 +425,19 @@ def register(mcp: FastMCP) -> None:
             dataset: Dataset tag (default: the default dataset)
             inner: Time-dependent index: an int, 'first', 'last', or a list
             outer: Parametric-sweep index or list of indices
-            model_name: Model name (default: current model)
+            scalar: Collapse the result to one float (default False)
 
         Returns:
-            Evaluated values with the result shape.
+            Evaluated values with the result shape, or one float when scalar.
         """
         model, error = require_model(model_name)
         if error:
             return error
+        if scalar:
+            return global_evaluate_core(model, expression, unit=unit,
+                                        dataset=dataset)
         return evaluate_core(model, expression, unit=unit, dataset=dataset,
                              inner=inner, outer=outer)
-
-    @mcp.tool(annotations=READ)
-    def result_global_evaluate(
-        expression: str,
-        unit: Optional[str] = None,
-        dataset: Optional[str] = None,
-        model_name: Optional[str] = None,
-    ) -> dict:
-        """Evaluate a global expression and return one scalar.
-
-        Typical expressions are operator calls and derived values:
-        ``intop1(T)``, ``maxop1(T)``, ``2*es.intWe/U^2``.
-
-        Args:
-            expression: Global expression
-            unit: Desired unit
-            dataset: Dataset tag
-            model_name: Model name (default: current model)
-
-        Returns:
-            The single resulting value.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        return global_evaluate_core(model, expression, unit=unit, dataset=dataset)
 
     @mcp.tool(annotations=READ)
     def result_inner_values(
@@ -646,49 +642,16 @@ def register(mcp: FastMCP) -> None:
         return export_core(model, node_name=node_name, file_path=file_path)
 
     @mcp.tool(annotations=READ)
-    def result_exports_list(model_name: Optional[str] = None) -> dict:
-        """List the export nodes defined in the model.
+    def result_list(kind: str = "datasets", model_name: Optional[str] = None) -> dict:
+        """List one kind of Results node.
+
+        Data sets hold the solution data that evaluation reads, so list them
+        before ``result_evaluate`` when the ``dataset`` argument is unclear.
 
         Args:
-            model_name: Model name (default: current model)
-
-        Returns:
-            Export node names.
+            kind: "datasets", "plots" or "exports"
         """
         model, error = require_model(model_name)
         if error:
             return error
-        return exports_list_core(model)
-
-    @mcp.tool(annotations=READ)
-    def result_plots_list(model_name: Optional[str] = None) -> dict:
-        """List the plot nodes defined in the model.
-
-        Args:
-            model_name: Model name (default: current model)
-
-        Returns:
-            Plot node names.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        return plots_list_core(model)
-
-    @mcp.tool(annotations=READ)
-    def result_datasets(model_name: Optional[str] = None) -> dict:
-        """List the Data Sets in the Results branch.
-
-        Datasets hold the solution data that evaluation reads, so call this before
-        ``result_evaluate`` when the ``dataset`` argument is unclear.
-
-        Args:
-            model_name: Model name (default: current model)
-
-        Returns:
-            Dataset names.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        return datasets_list_core(model)
+        return list_core(model, kind)

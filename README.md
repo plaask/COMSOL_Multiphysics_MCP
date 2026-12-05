@@ -240,11 +240,11 @@ the model tree: `catalog_` (offline reference), `audit_` (introspection), `docs_
 | `geometry_list` | List geometry sequences |
 | `geometry_create` | Create a geometry sequence |
 | `geometry_add_feature` | Add any geometry feature with properties |
-| `geometry_add_block` | Add a block |
-| `geometry_add_cylinder` | Add a cylinder |
-| `geometry_add_sphere` | Add a sphere |
-| `geometry_add_rectangle` | Add a 2D rectangle |
-| `geometry_add_circle` | Add a 2D circle |
+| `geometry_add_feature` | Add a block |
+| `geometry_add_feature` | Add a cylinder |
+| `geometry_add_feature` | Add a sphere |
+| `geometry_add_feature` | Add a 2D rectangle |
+| `geometry_add_feature` | Add a 2D circle |
 | `geometry_boolean_union` | Union objects |
 | `geometry_boolean_difference` | Subtract objects |
 | `geometry_import` | Import a CAD file |
@@ -312,7 +312,7 @@ configuration are one branch of the tree.
 | `study_create` | Create a study with a solution step |
 | `study_sweep_setup` | Add a Parametric Sweep to a study |
 | `study_solve` | Solve, blocking or in the background |
-| `study_solve_async` | Start a background solve |
+| `study_solve` | Start a background solve |
 | `study_progress` | Report the background solver's status |
 | `study_cancel` | Request cancellation |
 | `study_wait` | Wait for the background solve |
@@ -326,7 +326,7 @@ configuration are one branch of the tree.
 | Tool | Description |
 |------|-------------|
 | `result_evaluate` | Evaluate expressions on a dataset |
-| `result_global_evaluate` | Evaluate a global expression to a scalar |
+| `result_evaluate` | Evaluate a global expression to a scalar |
 | `result_inner_values` | Inner solution values (time steps) |
 | `result_outer_values` | Outer solution values (sweep cases) |
 | `result_interpolate` | Evaluate at arbitrary coordinates |
@@ -335,9 +335,9 @@ configuration are one branch of the tree.
 | `result_node_set` | Set a results-node property |
 | `result_node_delete` | Delete a results node |
 | `result_export` | Run an export node (data or image) |
-| `result_exports_list` | List export nodes |
-| `result_plots_list` | List plot nodes |
-| `result_datasets` | List data sets |
+| `result_list` | List export nodes |
+| `result_list` | List plot nodes |
+| `result_list` | List data sets |
 
 ### Offline Catalog (7)
 
@@ -373,8 +373,7 @@ they carry — for all 291 interfaces, not only the electrochemistry ones.
 | `docs_troubleshoot` | Troubleshooting for a common failure |
 | `docs_best_practices` | Best practices for one area |
 | `docs_pdf_search` | Semantic search over the COMSOL manuals |
-| `docs_pdf_status` | State of the PDF search index |
-| `docs_pdf_modules` | Documentation modules available for search |
+| `docs_pdf_status` | State of the search index and the modules it covers |
 
 
 ## Example Cases
@@ -401,8 +400,8 @@ session_start(cores=4)
 model_create("chip_tsv")
 model_create_component(space_dimension=3)
 global_parameter_set("k_si", "130[W/(m*K)]")
-geometry_add_block(...)              # chip body
-geometry_add_cylinder(...)           # the TSV
+geometry_add_feature(feature_type="Block", ...)              # chip body
+geometry_add_feature(feature_type="Cylinder", ...)           # the TSV
 geometry_boolean_difference("blk1", ["cyl1"])
 material_assign("Silicon")
 physics_add(physics_type="HeatTransfer")
@@ -413,7 +412,7 @@ physics_boundary_create("ht", [
 mesh_create()
 study_create("Stationary")
 study_solve()
-result_global_evaluate("max(T)")
+result_evaluate("max(T)", scalar=True)
 ```
 
 **Results**: Temperature rise from ambient with heat flux of 1 MW/m²
@@ -437,7 +436,7 @@ result_global_evaluate("max(T)")
 **Tools**:
 ```
 model_create_component(space_dimension=3)
-geometry_add_block(size=["600[um]", "100[um]", "50[um]"])
+geometry_add_feature(feature_type="Block", size=["600[um]", "100[um]", "50[um]"])
 geometry_selection_create_sides(x_min="0", x_max="600[um]",
                                 y_min="0", y_max="100[um]")
 material_assign("Water")
@@ -450,7 +449,7 @@ physics_boundary_create("spf", [
 ])
 mesh_create()
 study_solve()
-result_global_evaluate("spf.U")
+result_evaluate("spf.U", scalar=True)
 ```
 
 **Results**: Velocity distribution, concentration mixing profile

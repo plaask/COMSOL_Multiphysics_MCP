@@ -24,7 +24,7 @@ LAYER_NAMES = [
     "physics", "mesh", "study", "result", "catalog", "audit", "docs",
 ]
 
-EXPECTED_TOTAL = 108
+EXPECTED_TOTAL = 98
 
 # Topic words that must never appear as a tool-name segment: a topic is a value of
 # `physics_type`, not a layer.

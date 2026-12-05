@@ -173,7 +173,8 @@ def study_solve_core(model, study_name: Optional[str] = None,
     if async_solver.is_running:
         return fail(
             "Another solve is already running. Call study_progress to check it, "
-            "or study_cancel to stop it."
+            "or study_cancel to stop it.",
+            current_progress=async_solver.get_progress(),
         )
     if wait:
         try:
@@ -192,19 +193,6 @@ def study_solve_core(model, study_name: Optional[str] = None,
             message="Solving started in the background. Poll study_progress.",
             async_=True,
         )
-    return fail("Failed to start the background solver.")
-
-
-def study_solve_async_core(model, study_name: Optional[str] = None) -> dict:
-    """Start a background solve."""
-    if async_solver.is_running:
-        return fail(
-            "Another solve is already running.",
-            current_progress=async_solver.get_progress(),
-        )
-    if async_solver.start_solve(model, study_name):
-        return ok(study=study_name, model=model.name(),
-                  message="Solving started in the background.")
     return fail("Failed to start the background solver.")
 
 
@@ -371,47 +359,24 @@ def register(mcp: FastMCP) -> None:
     @mcp.tool(annotations=WRITE)
     def study_solve(
         study_name: Optional[str] = None,
-        model_name: Optional[str] = None,
         wait: bool = True,
+        model_name: Optional[str] = None,
     ) -> dict:
-        """Solve a study.
+        """Solve a study, blocking or in the background.
+
+        ``wait=False`` is the path for long solves: the call returns immediately,
+        the solver thread reports through ``study_progress``, and ``study_cancel``
+        requests a stop that takes effect at the next solver checkpoint.
 
         Args:
             study_name: Study to solve (omit to solve all studies)
-            model_name: Model name (default: current model)
-            wait: Block until the solve finishes (default True). False hands the
-                solve to the background solver — poll with ``study_progress``.
-
-        Returns:
-            Solve status.
+            wait: Block until the solve finishes (default True); False hands it to
+                the background solver
         """
         model, error = require_model(model_name)
         if error:
             return error
         return study_solve_core(model, study_name=study_name, wait=wait)
-
-    @mcp.tool(annotations=WRITE)
-    def study_solve_async(
-        study_name: Optional[str] = None,
-        model_name: Optional[str] = None,
-    ) -> dict:
-        """Start a background solve.
-
-        Use this for long solves: the call returns immediately and the solver
-        thread reports through ``study_progress``. ``study_cancel`` requests a
-        stop, which takes effect at the next solver checkpoint.
-
-        Args:
-            study_name: Study to solve (omit to solve all studies)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Confirmation that the solve started.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        return study_solve_async_core(model, study_name=study_name)
 
     @mcp.tool(annotations=READ)
     def study_progress() -> dict:

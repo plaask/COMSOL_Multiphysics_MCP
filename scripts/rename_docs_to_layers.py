@@ -126,10 +126,31 @@ RENAME = {
     "modeling_best_practices": "docs_best_practices",
     "pdf_search": "pdf_search",
     "pdf_search_status": "docs_pdf_status",
-    "pdf_list_modules": "docs_pdf_modules",
+    "pdf_list_modules": "docs_pdf_status",
 }
 # Names globbed as `pdf_*` in one pass below.
 RENAME["pdf_search"] = "docs_pdf_search"
+
+# Actions folded into a wider tool. These change the call shape, not just the
+# name, so they are applied by `_rewrite_call` with balanced-paren matching
+# rather than a plain substitution: several of the examples contain a nested
+# call, e.g. result_global_evaluate("max(T)").
+_MERGED_CALLS = {
+    # Five primitives -> one tool with a feature_type and shorthand arguments.
+    "geometry_add_block": lambda a: _prepend_type("Block", a),
+    "geometry_add_rectangle": lambda a: _prepend_type("Rectangle", a),
+    "geometry_add_circle": lambda a: _prepend_type("Circle", a),
+    "geometry_add_sphere": lambda a: _prepend_type("Sphere", a),
+    "geometry_add_cylinder": lambda a: _prepend_type("Cylinder", a),
+    # Scalar evaluation became a flag on the general evaluator.
+    "result_global_evaluate": lambda a: _append_arg(a, "scalar=True"),
+    # Background solving became a flag on study_solve.
+    "study_solve_async": lambda a: _append_arg(a, "wait=False"),
+    # Three list calls became one with a kind selector.
+    "result_datasets": lambda a: _first_arg("datasets", a),
+    "result_plots_list": lambda a: _first_arg("plots", a),
+    "result_exports_list": lambda a: _first_arg("exports", a),
+}
 
 # Calls whose arguments changed too, so a bare name swap would produce broken
 # examples. Applied after RENAME, longest first.
@@ -184,17 +205,122 @@ NAME_PATTERN = re.compile(
     r"\b(" + "|".join(sorted(RENAME, key=len, reverse=True)) + r")\b"
 )
 
+# Call site of a merged tool: the name, then its argument list up to the matching
+# close paren. Balanced because the examples nest calls.
+MERGED_CALL = re.compile(
+    r"\b(" + "|".join(sorted(_MERGED_CALLS, key=len, reverse=True)) + r")\(")
+
+# A merged name mentioned without a call, e.g. in a table cell.
+MERGED_NAME = re.compile(
+    r"\b(" + "|".join(sorted(_MERGED_CALLS, key=len, reverse=True)) + r")\b")
+
+
+def _split_arguments(argument_text: str) -> list:
+    """Split a call's argument text on top-level commas."""
+    parts, depth, current, quote = [], 0, [], None
+    for char in argument_text:
+        if quote:
+            current.append(char)
+            if char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+            current.append(char)
+        elif char in "([{":
+            depth += 1
+            current.append(char)
+        elif char in ")]}":
+            depth -= 1
+            current.append(char)
+        elif char == "," and depth == 0:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    tail = "".join(current).strip()
+    if tail:
+        parts.append("".join(current))
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _prepend_type(feature_type: str, arguments: str) -> list:
+    return ['feature_type="%s"' % feature_type] + _split_arguments(arguments)
+
+
+def _append_arg(arguments: str, extra: str) -> list:
+    return _split_arguments(arguments) + [extra]
+
+
+def _first_arg(value: str, arguments: str) -> list:
+    return ['kind="%s"' % value] + _split_arguments(arguments)
+
+
+def _render(tool: str, parts: list, multiline: bool) -> str:
+    """Render a rewritten call, keeping a multi-line call multi-line."""
+    if multiline:
+        return tool + "(\n    " + ",\n    ".join(parts) + ",\n)"
+    return tool + "(" + ", ".join(parts) + ")"
+
+
+def rewrite_merged_calls(text: str) -> str:
+    """Rewrite the calls whose arguments changed, not only their names."""
+    out, index = [], 0
+    while True:
+        match = MERGED_CALL.search(text, index)
+        if match is None:
+            out.append(text[index:])
+            return "".join(out)
+
+        tool = match.group(1)
+        start = match.end()
+        depth, cursor = 1, start
+        while cursor < len(text) and depth:
+            if text[cursor] == "(":
+                depth += 1
+            elif text[cursor] == ")":
+                depth -= 1
+            cursor += 1
+        arguments = text[start:cursor - 1]
+
+        out.append(text[index:match.start()])
+        parts = _MERGED_CALLS[tool](arguments)
+        out.append(_render(_MERGED_CALLS_TARGET[tool], parts,
+                           multiline="\n" in arguments))
+        index = cursor
+
+
+_MERGED_CALLS_TARGET = {
+    "geometry_add_block": "geometry_add_feature",
+    "geometry_add_rectangle": "geometry_add_feature",
+    "geometry_add_circle": "geometry_add_feature",
+    "geometry_add_sphere": "geometry_add_feature",
+    "geometry_add_cylinder": "geometry_add_feature",
+    "result_global_evaluate": "result_evaluate",
+    "study_solve_async": "study_solve",
+    "result_datasets": "result_list",
+    "result_plots_list": "result_list",
+    "result_exports_list": "result_list",
+}
+
 
 def remaining_stale(text: str) -> list:
     """Old tool names still present in a document."""
-    return sorted({match.group(0) for match in NAME_PATTERN.finditer(text)})
+    names = {match.group(0) for match in NAME_PATTERN.finditer(text)}
+    names |= {match.group(1) for match in MERGED_NAME.finditer(text)}
+    return sorted(names)
 
 
 def rewrite(text: str) -> str:
-    """Apply CALL_REWRITES first, then the plain name substitutions."""
+    """Apply CALL_REWRITES, then the merged calls, then plain name substitutions."""
     for pattern, replacement in CALL_REWRITES:
         text = re.sub(pattern, replacement, text)
-    return NAME_PATTERN.sub(lambda m: RENAME[m.group(0)], text)
+    text = rewrite_merged_calls(text)
+    text = NAME_PATTERN.sub(lambda m: RENAME[m.group(0)], text)
+    # A mention without a call carries no argument to add. `docs_pdf_modules` and
+    # the list tools rename cleanly; the rest are reported by --check so a human
+    # rewrites the prose, because "geometry_add_feature" alone is not the call.
+    return MERGED_NAME.sub(lambda m: _MERGED_CALLS_TARGET[m.group(1)], text)
 
 
 def main(argv=None) -> int:
