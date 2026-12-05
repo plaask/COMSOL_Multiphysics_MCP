@@ -67,7 +67,7 @@ def _create_primitive(geom, feature_type: str, prefix: str,
         result["property_errors"] = failures
         result["note"] = (
             "The feature exists but some properties were rejected. Remove it with "
-            "geometry_feature_delete and retry with corrected property names."
+            f"node_delete on the same path and retry with corrected property names."
         )
     return result
 
@@ -173,10 +173,9 @@ def geometry_build_core(model, geometry_name: Optional[str] = None,
         geometry.run()
     except Exception as exc:
         return fail(
-            f"Geometry build failed: {exc}. Call geometry_list_features to find "
-            "the offending feature; an empty boolean input or a polygon with no "
-            "vertices breaks every later build. Remove it with "
-            "geometry_feature_delete."
+            f"Geometry build failed: {exc}. Call node_get on the geometry with deep=True "
+            "to find the offending feature; an empty boolean input or a polygon "
+            "with no vertices breaks every later build. Remove it with node_delete."
         )
     result = ok(
         geometry=str(geometry.tag()),
@@ -284,7 +283,7 @@ def boundary_info_core(model, geom_tag: Optional[str] = None,
             info["measure_note"] = (
                 "per-boundary measure is not exposed by the client API; derive "
                 "sizes from bounding_box and the geometry features listed by "
-                "geometry_list_features"
+                "node_get on the geometry with deep=True"
             )
     except Exception as exc:
         info["boundary_error"] = str(exc)
@@ -549,8 +548,8 @@ def register(mcp: FastMCP) -> None:
                 pass
             return fail(
                 f"Union created but its input selection was rejected, so it was "
-                f"removed again: {exc}. Check the object tags against "
-                "geometry_list_features."
+                f"removed again: {exc}. Check the object tags with "
+                'node_get on the geometry with deep=True.'
             )
         return ok(feature={"name": tag, "type": "Union",
                            "geometry": str(geometry.tag()),
@@ -595,8 +594,8 @@ def register(mcp: FastMCP) -> None:
                 pass
             return fail(
                 f"Difference created but its selection was rejected, so it was "
-                f"removed again: {exc}. Check the object tags against "
-                "geometry_list_features."
+                f"removed again: {exc}. Check the object tags with "
+                'node_get on the geometry with deep=True.'
             )
         return ok(feature={"name": tag, "type": "Difference",
                            "input_object": input_object,

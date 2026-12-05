@@ -42,9 +42,14 @@ def numerical_evaluate_core(model, numerical_tag: str,
                             unit: Optional[str] = None) -> dict:
     """Evaluate a Derived Values node."""
     numerical = model.java.result().numerical()
+    # A Java listing resolves a tag with `.get(tag)`; it is not callable. Calling
+    # it raised, which surfaced as "not found" while the error message listed the
+    # very tag that was asked for.
     try:
-        node = numerical(numerical_tag)
+        node = numerical.get(numerical_tag)
     except Exception:
+        node = None
+    if node is None:
         return fail(
             f"Numerical node not found: {numerical_tag}. "
             f"Available: {jtags(numerical.tags())}"
@@ -203,7 +208,7 @@ def interpolate_core(model, expressions, coords, dataset: Optional[str] = None,
     dataset_label = None
     if dataset is not None:
         try:
-            dataset_label = str(model.java.result().dataset(dataset).label())
+            dataset_label = str(model.java.result().dataset().get(dataset).label())
         except Exception:
             return fail(f"Dataset not found: {dataset}")
 
@@ -461,7 +466,7 @@ def register(mcp: FastMCP) -> None:
         Run an export node, or every export node.
 
         One tool covers data and image export: the export node's type decides what
-        is written. Create an 'Image' export node with ``result_node_create`` to
+        is written. Create an 'Image' export node with ``node_create`` to
         get a picture, or a 'Data' node to get numeric output.
 
         Args:

@@ -364,7 +364,7 @@ def test_add_feature_reports_rejected_properties(monkeypatch):
 
     assert result["success"] is False
     assert "bad" in result["property_errors"]
-    assert "geometry_feature_delete" in result["note"]
+    assert "node_delete" in result["note"]
 
 
 def test_add_feature_unknown_geometry_reports_error(monkeypatch):
