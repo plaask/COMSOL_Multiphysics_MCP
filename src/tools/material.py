@@ -344,7 +344,9 @@ def register(mcp: FastMCP) -> None:
         property_groups: Optional[dict] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Create a material with property groups.
+        """
+
+        Create a material with property groups.
 
         This is what removes the need to start a battery model from an
         Application Library skeleton. Group values are COMSOL expressions and may
@@ -357,14 +359,6 @@ def register(mcp: FastMCP) -> None:
         Args:
             tag: Material tag (auto-generated from the listing when omitted)
             label: Display label, e.g. 'NMC111 (Chen2020)'
-            component_tag: Component tag (default: first component)
-            selection: Domain numbers; when omitted all domains are selected
-            selection_all: Select every domain (default True)
-            property_groups: ``{group_tag: {property: value}}``
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created material with its groups and value readback.
         """
         model, error = require_model(model_name)
         if error:
@@ -387,7 +381,9 @@ def register(mcp: FastMCP) -> None:
         property_groups: Optional[dict] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Set label, selection or property groups on an existing material.
+        """
+
+        Set label, selection or property groups on an existing material.
 
         Missing property groups are created automatically. ``selection`` accepts
         entity numbers, ``'all'``, or a named-selection tag. Use
@@ -397,13 +393,6 @@ def register(mcp: FastMCP) -> None:
         Args:
             material_tag: Material tag, e.g. 'mat2'
             label: New label
-            component_tag: Component tag (default: first component)
-            selection: Domain numbers, 'all', or a named-selection tag
-            property_groups: ``{group_tag: {property: value}}``
-            model_name: Model name (default: current model)
-
-        Returns:
-            applied/failed lists plus group value readback.
         """
         model, error = require_model(model_name)
         if error:
@@ -424,7 +413,9 @@ def register(mcp: FastMCP) -> None:
         domain_selection: Optional[list] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Create a material node pre-filled with built-in property values.
+        """
+
+        Create a material node pre-filled with built-in property values.
 
         Use this when approximate handbook values are enough and you do not want
         to write property groups by hand. Known names: copper, aluminum, steel,
@@ -438,13 +429,6 @@ def register(mcp: FastMCP) -> None:
 
         Args:
             material_name: One of the built-in names above
-            component_tag: Component tag (default: first component)
-            geometry_name: Unused, kept for signature symmetry
-            domain_selection: Domain numbers (default: all domains)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created material tag and the properties that were accepted.
         """
         model, error = require_model(model_name)
         if error:
@@ -463,18 +447,15 @@ def register(mcp: FastMCP) -> None:
         component_tag: Optional[str] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Delete a material from a component.
+        """
+
+        Delete a material from a component.
 
         Destructive to the in-memory model; call ``model_save_version`` first if
         the material is not reproducible from a script.
 
         Args:
             material_tag: Material tag
-            component_tag: Component tag (default: first component)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Confirmation of removal.
         """
         model, error = require_model(model_name)
         if error:

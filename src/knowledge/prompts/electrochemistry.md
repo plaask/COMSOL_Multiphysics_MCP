@@ -16,23 +16,23 @@ machine). The authoritative registry lives in
 | `catalog_features` | List verified feature types of one interface, incl. dimensions and subfeatures |
 | `physics_add` | Add a verified interface to a component/geometry |
 | `physics_list_features` | Inspect an interface's features with their **actual** COMSOL types (`getType()`) |
-| `physics_feature_create` | Create any verified feature (incl. subfeatures via `parent_feature`) |
-| `physics_set_feature_selection` | Assign domains/boundaries to an existing feature |
-| `physics_feature_set` | Set feature properties; rejected names are reported explicitly |
-| `physics_feature_properties` | Ask COMSOL for the valid property names of a feature |
-| `physics_interface_properties` | Read an interface-level property group (e.g. `BatterySettings`) |
-| `physics_interface_set` | Configure an interface-level property group |
+| `node_create` | Create any verified feature (incl. subfeatures, by appending the parent to the path) |
+| `node_set` | Set feature properties, a selection or an active flag; rejected names are reported explicitly |
+| `node_get` | Read a feature, its children, its property names, or an interface-level property group |
+| `node_delete` | Remove a feature |
+
+Feature paths are `physics/<iface-tag>/<feature-tag>`, nested by appending more
+segments: `physics/lb1`, `physics/lb1/cep1`, `physics/cd1/es1/er1`.
 
 Recommended loop for an unfamiliar feature:
-`catalog_features` → `physics_feature_create` →
-`physics_feature_properties` → `physics_feature_set`.
+`catalog_features` → `node_create` → `node_get(..., properties_only=True)` →
+`node_set`.
 
 ## Interface-level property groups (battery interfaces)
 
 The main settings of the battery interfaces are NOT feature properties - they
-live in interface-level property groups, accessible with
-`physics_interface_properties` /
-`physics_interface_set`:
+live in interface-level property groups, read and written with the
+`property_group` argument of `node_get` / `node_set`:
 
 - **`BatterySettings`** (all battery interfaces): `Q_cell0` (cell capacity,
   default `1[A*h]`), `SOC_cell0` (initial state of charge), `I_app` (applied
@@ -53,12 +53,12 @@ Task: simulate a 2.3 Ah 18650 cell discharging at 1C for 1 h
 (24/24 live checks passed on a real COMSOL 6.3 session):
 
 1. `physics_add("LumpedBattery")`
-2. `physics_interface_set(tag, "BatterySettings",
-   {"Q_cell0": "2.3[A*h]", "SOC_cell0": "1.0", "I_app": "-2.3[A]",
+2. `node_set(tag, property_group="BatterySettings",
+   properties={"Q_cell0": "2.3[A*h]", "SOC_cell0": "1.0", "I_app": "-2.3[A]",
    "AddFormationLoss": "0"})`
 3. OCV-SOC table on the Cell Equilibrium Potential feature (`cep1`):
-   `physics_feature_set(tag, "cep1",
-   {"Eocv": ["3.00[V]", ..., "4.20[V]"], "SOC_Eocv": ["0", ..., "1"]})`
+   `node_set(f"{tag}/cep1",
+   properties={"Eocv": ["3.00[V]", ..., "4.20[V]"], "SOC_Eocv": ["0", ..., "1"]})`
    (13-point typical LCO curve)
 4. `mesh_create`, then `study_create("TimeDependent", step_properties=
    {"tlist": "range(0,60[s],3600[s])"})`, then `study_solve`
@@ -95,7 +95,7 @@ a valid COMSOL API type name.
 
 ## Feature dimension rules
 
-`physics_feature_create` resolves the feature dimension automatically:
+`node_create` resolves the feature dimension automatically:
 
 - The **interface's selection dimension** is the "domain" level. Plain
   interfaces select whole domains (3D → domain=3, boundary=2); **shell**
@@ -113,7 +113,7 @@ a valid COMSOL API type name.
 `"singleton": true` in the registry (and in `catalog_features`)
 means the interface already creates one instance by default and COMSOL refuses a
 second (`只允许此特征的一个实例` / "only one instance of this feature allowed").
-`physics_feature_create` detects this and **configures the existing
+`node_create` detects this and **configures the existing
 instance instead**. Examples: `SOCAndInitialChargeDistribution`,
 `CellEquilibriumPotential`, all `SingleParticleBattery` and `BatteryPack`
 features.
@@ -133,14 +133,15 @@ subfeatures (registry `default_children`):
 - A new `PorousElectrode` ships with `ParticleIntercalation` (pin) and
   `PorousElectrodeReaction` (per) — configure those instead of adding new ones.
 - A new `ElectrodeSurface` ships with `ElectrodeReaction` (er).
-- Extra subfeatures can be added with `parent_feature`, e.g.
-  `DoubleLayerCapacitance`, `NonFaradaicReactions`,
+- Extra subfeatures can be added by appending the parent to the path, e.g.
+  `node_create("physics/<iface>", "DoubleLayerCapacitance")` under an existing
+  `ElectrodeSurface`; also `NonFaradaicReactions`,
   `PorousMatrixDoubleLayerCapacitance`.
 
 ## Property names (verified examples)
 
 Property names are COMSOL-internal and often differ from GUI labels; always
-check with `physics_feature_properties`:
+check with `node_get(path, properties_only=True)`:
 
 - `ElectroSurface` (ElectrodeSurface): ~100 properties; the boundary-condition
   selector is `BoundaryCondition` with verified values `ElectricPotential`

@@ -652,7 +652,9 @@ def register(mcp: FastMCP) -> None:
         output_dir: Optional[str] = None,
         sections: Optional[list] = None,
     ) -> dict:
-        """Walk the whole model tree and write a full report.
+        """
+
+        Walk the whole model tree and write a full report.
 
         Captures every node, property, nested sub-feature, selection and
         disabled-feature flag, by tag. ``model_inspect`` returns branch names only;
@@ -667,14 +669,6 @@ def register(mcp: FastMCP) -> None:
         exactly what moved.
 
         Args:
-            model_name: Model to audit (default: current model)
-            output_dir: Directory for the report files (default: next to the model)
-            sections: Optional subset, e.g. ['components', 'studies', 'solvers'].
-                Choices: parameters, functions, components, global_variables,
-                studies, solvers, batches, results. Default: all.
-
-        Returns:
-            Node/property counts, the error list, and both file paths.
         """
         model, error = require_model(model_name)
         if error:
@@ -714,7 +708,9 @@ def register(mcp: FastMCP) -> None:
         audit_file_new: str,
         max_items: int = 100,
     ) -> dict:
-        """Structurally diff two audit JSON files.
+        """
+
+        Structurally diff two audit JSON files.
 
         Reports added and removed nodes and properties, plus changed property
         values with their old and new state.
@@ -723,10 +719,6 @@ def register(mcp: FastMCP) -> None:
             audit_file_old: Path to the earlier ``*_audit.json``
             audit_file_new: Path to the later ``*_audit.json``
             max_items: Cap per change category in the response (default 100)
-
-        Returns:
-            added_nodes, removed_nodes, added_props, removed_props,
-            changed_props and a summary line.
         """
         try:
             before = json.loads(Path(audit_file_old).read_text(encoding="utf-8"))
@@ -748,7 +740,9 @@ def register(mcp: FastMCP) -> None:
         output_path: Optional[str] = None,
         decode_unicode: bool = True,
     ) -> dict:
-        """Export the model as Java API source, as File > Export > Model Java-file does.
+        """
+
+        Export the model as Java API source, as File > Export > Model Java-file does.
 
         Every GUI setting maps to one API call, so this shows how to reproduce or
         modify the model in code — and it is the practical way to discover exact
@@ -763,12 +757,6 @@ def register(mcp: FastMCP) -> None:
         ``audit_model`` reports the effective final value.
 
         Args:
-            model_name: Model to export (default: current model)
-            output_path: Output .java path (default: next to the model file)
-            decode_unicode: Also write a decoded copy (default True)
-
-        Returns:
-            Exported file paths and line count.
         """
         model, error = require_model(model_name)
         if error:

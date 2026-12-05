@@ -45,14 +45,13 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=WRITE)
     def model_load(file_path: str, set_current: bool = True) -> dict:
-        """Load a COMSOL model from a .mph file.
+        """
+
+        Load a COMSOL model from a .mph file.
 
         Args:
             file_path: Absolute or relative path to the .mph file
             set_current: Make the loaded model current (default True)
-
-        Returns:
-            Model name, absolute path and COMSOL version.
         """
         client, error = _require_client()
         if error:
@@ -87,7 +86,9 @@ def register(mcp: FastMCP) -> None:
     @mcp.tool(annotations=WRITE)
     def model_create(name: Optional[str] = None,
                      set_current: bool = True) -> dict:
-        """Create a new empty COMSOL model.
+        """
+
+        Create a new empty COMSOL model.
 
         The model has no component yet; ``model_create_component`` adds one and
         creates its geometry sequence in the same call.
@@ -95,9 +96,6 @@ def register(mcp: FastMCP) -> None:
         Args:
             name: Model name (auto-generated when omitted)
             set_current: Make the new model current (default True)
-
-        Returns:
-            Model name.
         """
         client, error = _require_client()
         if error:
@@ -118,19 +116,15 @@ def register(mcp: FastMCP) -> None:
         space_dimension: int = 3,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Create a component, together with its geometry sequence.
+        """
+
+        Create a component, together with its geometry sequence.
 
         A component is the container for geometry, materials, physics and mesh, and
         one must exist before any of those can be created. The space dimension is a
         property of the geometry sequence, which this tool creates and builds.
 
         Args:
-            component_name: Component tag (default 'comp1')
-            space_dimension: 1=1D, 2=2D, 3=3D, 20=2D axisymmetric
-            model_name: Model name (default: current model)
-
-        Returns:
-            Component tag, geometry tag and space dimension.
         """
         model, error = require_model(model_name)
         if error:
@@ -172,15 +166,11 @@ def register(mcp: FastMCP) -> None:
         file_path: Optional[str] = None,
         format: Optional[str] = None,
     ) -> dict:
-        """Save a model to disk.
+        """
+
+        Save a model to disk.
 
         Args:
-            model_name: Model name (default: current model)
-            file_path: Target path (default: the model's own path)
-            format: 'Comsol', 'Java', 'Matlab', or 'VBA' (default Comsol/.mph)
-
-        Returns:
-            Saved path and format.
         """
         model, error = require_model(model_name)
         if error:
@@ -200,18 +190,15 @@ def register(mcp: FastMCP) -> None:
         model_name: Optional[str] = None,
         description: Optional[str] = None,
     ) -> dict:
-        """Save a timestamped version plus a ``_latest`` copy.
+        """
+
+        Save a timestamped version plus a ``_latest`` copy.
 
         Writes ``comsol_models/<model>/<model>_<timestamp>.mph`` and
         ``comsol_models/<model>/<model>_latest.mph``. Use this before a destructive
         or uncertain step.
 
         Args:
-            model_name: Model name (default: current model)
-            description: Optional note stored in the response
-
-        Returns:
-            Versioned path and latest path.
         """
         model, error = require_model(model_name)
         if error:
@@ -233,10 +220,8 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=READ)
     def model_list() -> dict:
-        """List the models loaded in the COMSOL session.
-
-        Returns:
-            Models with name, file and COMSOL version, plus which is current.
+        """
+        List the models loaded in the COMSOL session.
         """
         if not session_manager.is_connected:
             return fail("No active COMSOL session.")
@@ -254,16 +239,14 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=WRITE_IDEMPOTENT)
     def model_set_current(model_name: str) -> dict:
-        """Make a loaded model current.
+        """
+
+        Make a loaded model current.
 
         Every tool that takes ``model_name`` defaults to the current model, so this
         is what switches the default target.
 
         Args:
-            model_name: Model name
-
-        Returns:
-            The new current model.
         """
         if not session_manager.set_current_model(model_name):
             return fail(
@@ -278,15 +261,11 @@ def register(mcp: FastMCP) -> None:
         new_name: Optional[str] = None,
         set_current: bool = False,
     ) -> dict:
-        """Clone a model for comparison or for a risky variant.
+        """
+
+        Clone a model for comparison or for a risky variant.
 
         Args:
-            model_name: Model to clone (default: current model)
-            new_name: Name for the clone (auto-generated when omitted)
-            set_current: Make the clone current (default False)
-
-        Returns:
-            Original name, clone name and current model.
         """
         model, error = require_model(model_name)
         if error:
@@ -312,15 +291,13 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=DESTROY)
     def model_remove(model_name: str) -> dict:
-        """Remove a model from memory.
+        """
+
+        Remove a model from memory.
 
         Unsaved changes are discarded. Call ``model_save`` first.
 
         Args:
-            model_name: Model name
-
-        Returns:
-            Confirmation and the remaining current model.
         """
         if session_manager.remove_model(model_name):
             return ok(
@@ -334,13 +311,11 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=READ)
     def model_list_components(model_name: Optional[str] = None) -> dict:
-        """List the components in a model.
+        """
+
+        List the components in a model.
 
         Args:
-            model_name: Model name (default: current model)
-
-        Returns:
-            Component tags and labels.
         """
         model, error = require_model(model_name)
         if error:
@@ -363,16 +338,14 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=READ)
     def model_inspect(model_name: Optional[str] = None) -> dict:
-        """List every branch of a model's tree by name.
+        """
+
+        List every branch of a model's tree by name.
 
         Cheaper than ``audit_model`` because it reads names only. Use it to get
         oriented, then ``audit_model`` when you need properties and selections.
 
         Args:
-            model_name: Model name (default: current model)
-
-        Returns:
-            Branch names in Model Builder order, plus any reported problems.
         """
         model, error = require_model(model_name)
         if error:

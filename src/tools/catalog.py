@@ -356,19 +356,20 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=READ)
     def catalog_info() -> dict:
-        """Show what the offline catalog covers: version, counts, provenance.
+        """
+
+        Show what the offline catalog covers: version, counts, provenance.
 
         Works without a running COMSOL session.
-
-        Returns:
-            Coverage summary plus the meaning of each modelling layer.
         """
         return coverage_summary()
 
     @mcp.tool(annotations=READ)
     def catalog_search(query: str = "", kind: Optional[str] = None,
                        category: Optional[str] = None) -> dict:
-        """Search physics interfaces and multiphysics couplings offline.
+        """
+
+        Search physics interfaces and multiphysics couplings offline.
 
         Call this before ``physics_add`` or ``physics_coupling_add`` to confirm a
         type name exists on this install and to see its license requirement. An
@@ -384,9 +385,6 @@ def register(mcp: FastMCP) -> None:
                 id. Empty matches all.
             kind: "interface", "coupling", or None for both
             category: Verified-registry category filter (interfaces only)
-
-        Returns:
-            Matching interfaces and/or couplings with license and feature counts.
         """
         kind = (kind or "both").lower()
         result = {}
@@ -404,7 +402,9 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=READ)
     def catalog_features(interface_id: str) -> dict:
-        """List an interface's feature types with their property schemas.
+        """
+
+        List an interface's feature types with their property schemas.
 
         Returns feature names, nesting (parent/depth), entity levels, singleton
         flags and the RESOLVED property list per feature (name/type/default).
@@ -416,9 +416,6 @@ def register(mcp: FastMCP) -> None:
 
         Args:
             interface_id: Interface id from catalog_search
-
-        Returns:
-            Interface metadata, its features and the interface-level properties.
         """
         entry = interface_features(interface_id)
         if entry is None:
@@ -430,7 +427,9 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=READ)
     def catalog_properties(layer: str, type_name: str) -> dict:
-        """Resolved property schema for one feature type of a modelling layer.
+        """
+
+        Resolved property schema for one feature type of a modelling layer.
 
         Layers: geometry, mesh, solver, solver_sub, study, function, plot,
         numerical, dataset, export.
@@ -441,9 +440,6 @@ def register(mcp: FastMCP) -> None:
         Args:
             layer: Modelling layer name
             type_name: Feature type within that layer
-
-        Returns:
-            Property names with types and defaults.
         """
         properties = layer_schema(layer, type_name)
         if properties is None:
@@ -459,7 +455,9 @@ def register(mcp: FastMCP) -> None:
     @mcp.tool(annotations=READ)
     def catalog_variables(query: str, module: Optional[str] = None,
                           name_only: bool = False) -> dict:
-        """Search the offline physics variable dictionary.
+        """
+
+        Search the offline physics variable dictionary.
 
         About 19 000 variables with their defining expressions, extracted from the
         decompiled physics-builder classes across all modules. Use it before
@@ -474,16 +472,15 @@ def register(mcp: FastMCP) -> None:
             query: Substring to match against variable names (and expressions)
             module: Restrict to one module, e.g. "bfc", "cfd", "heat"
             name_only: Match variable names only, ignoring expressions
-
-        Returns:
-            Matching variables with defining expressions.
         """
         hits = variables_search(query, module, name_only)
         return ok(query=query, module=module, n_hits=len(hits), variables=hits)
 
     @mcp.tool(annotations=READ)
     def catalog_discretization(interface_id: str) -> dict:
-        """Default discretisation (element order per field, boundary-flux switches).
+        """
+
+        Default discretisation (element order per field, boundary-flux switches).
 
         Explains behaviour such as why Laminar Flow needs stabilisation
         (equal-order P1P1).
@@ -493,9 +490,6 @@ def register(mcp: FastMCP) -> None:
 
         Args:
             interface_id: Interface id from catalog_search
-
-        Returns:
-            Element orders and discretisation switches.
         """
         entry = discretization(interface_id)
         if entry is None:
@@ -507,7 +501,9 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=READ)
     def catalog_layer(layer: str) -> dict:
-        """List the valid type names for one modelling layer.
+        """
+
+        List the valid type names for one modelling layer.
 
         Layers: geometry, mesh, solver, solver_sub, study, function, plot,
         numerical, dataset, export. Validate type strings here before creating
@@ -517,9 +513,6 @@ def register(mcp: FastMCP) -> None:
 
         Args:
             layer: Modelling layer name
-
-        Returns:
-            Type names valid for that layer on this install.
         """
         types = layer_types(layer)
         if types is None:

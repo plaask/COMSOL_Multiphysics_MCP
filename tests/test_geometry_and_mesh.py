@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.tools import _common, geometry, mesh
+from src.tools import _common, geometry, mesh, node
 from tests.conftest import FakeMCP
 
 
@@ -320,6 +320,7 @@ def build_tools(monkeypatch, component=None):
     mcp = FakeMCP()
     geometry.register(mcp)
     mesh.register(mcp)
+    node.register(mcp)
     return model.component, mcp.tools
 
 
@@ -415,10 +416,10 @@ def test_list_features_reads_the_java_features(monkeypatch):
     component, tools = build_tools(monkeypatch)
     tools["geometry_add_feature"](feature_type="Block", feature_name="blk1")
 
-    result = tools["geometry_list_features"]()
+    result = tools["node_get"]("geometry/geom1", deep=True)
 
-    assert result["success"] is True
-    names = {feature["name"] for feature in result["features"]}
+    assert result["success"] is True, result
+    names = {feature["tag"] for feature in result["node"]["children"]}
     assert "blk1" in names
 
 
@@ -439,7 +440,7 @@ def test_tools_report_a_missing_geometry(monkeypatch):
     for tool, kwargs in [
         ("geometry_add_feature", {"feature_type": "Block"}),
         ("geometry_build", {}),
-        ("geometry_list_features", {}),
+        ("node_get", {"path": "geometry/geom1"}),
     ]:
         result = tools[tool](**kwargs)
         assert result["success"] is False, f"{tool} should fail without a geometry"
@@ -511,8 +512,8 @@ def test_feature_selection_is_set_on_a_named_group(monkeypatch):
     component, tools = build_tools(monkeypatch)
     tools["geometry_add_feature"](feature_type="Fillet", feature_name="fil1")
 
-    result = tools["geometry_set_feature_selection"](
-        feature_tag="fil1", selection=[3, 9], selection_group="point"
+    result = tools["node_set"](
+        "geometry/geom1/fil1", selection=[3, 9], selection_group="point"
     )
 
     assert result["success"] is True, result

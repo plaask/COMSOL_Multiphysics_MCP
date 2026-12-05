@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.tools import _common, catalog, physics, physics_registry
+from src.tools import _common, catalog, node, physics, physics_registry
 from tests.conftest import FakeMCP
 
 INTERFACE = "ElectromagneticWavesFrequencyDomain"
@@ -327,6 +327,7 @@ def registered(monkeypatch, space_dim=3):
     monkeypatch.setattr(_common.session_manager, "get_model", lambda name=None: model)
     mcp = FakeMCP()
     physics.register(mcp)
+    node.register(mcp)
     return model.java.component("comp1"), mcp.tools
 
 
@@ -346,14 +347,13 @@ def test_feature_create_uses_the_catalog_dimension(monkeypatch):
     component, tools = registered(monkeypatch)
     tools["physics_add"](physics_type=INTERFACE, physics_tag="ewfd")
 
-    result = tools["physics_feature_create"](
-        physics_name="ewfd",
-        feature_type="WaveEquationElectric",
-        physics_type_hint=INTERFACE,
+    result = tools["node_create"](
+        "physics/ewfd", "WaveEquationElectric",
+        type_hint=INTERFACE,
     )
 
     assert result["success"] is True, result
-    assert result["feature"]["dimension"] == 3
+    assert result["dimension"] == 3
 
 
 def test_feature_create_retries_lower_dimensions(monkeypatch):
@@ -361,16 +361,15 @@ def test_feature_create_retries_lower_dimensions(monkeypatch):
     component, tools = registered(monkeypatch)
     tools["physics_add"](physics_type=INTERFACE, physics_tag="ewfd")
 
-    result = tools["physics_feature_create"](
-        physics_name="ewfd",
-        feature_type="PerfectElectricConductor",
-        physics_type_hint=INTERFACE,
+    result = tools["node_create"](
+        "physics/ewfd", "PerfectElectricConductor",
+        type_hint=INTERFACE,
         selection=[1, 2],
     )
 
     assert result["success"] is True, result
-    assert result["feature"]["dimension"] == 2
-    assert result["feature"]["selection"] == [1, 2]
+    assert result["dimension"] == 2
+    assert result["selection"] == [1, 2]
 
 
 def test_singleton_feature_reuses_the_existing_instance(monkeypatch):
@@ -383,16 +382,14 @@ def test_singleton_feature_reuses_the_existing_instance(monkeypatch):
     existing = FakeFeature("pstru1", "PeriodicStructure")
     physics_node.feature().items["pstru1"] = existing
 
-    result = tools["physics_feature_create"](
-        physics_name="ewfd",
-        feature_type="PeriodicStructure",
-        physics_type_hint=INTERFACE,
+    result = tools["node_create"](
+        "physics/ewfd", "PeriodicStructure",
+        type_hint=INTERFACE,
         properties={"d": "1[um]"},
     )
 
     assert result["success"] is True, result
-    assert result["feature"]["reused_default_instance"] is True
-    assert result["feature"]["tag"] == "pstru1"
+    assert result["tag"] == "pstru1"
     assert existing.props == {"d": "1[um]"}
 
 

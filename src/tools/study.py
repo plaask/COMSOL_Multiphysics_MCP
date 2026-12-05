@@ -12,22 +12,17 @@ fills its ``pname`` / ``plistarr`` properties.
 
 from __future__ import annotations
 
-from typing import Optional, Sequence, Union
+from typing import Optional, Sequence, Union, Union
 
 from mcp.server.fastmcp import FastMCP
 
 from ._annotations import DESTROY, READ, WRITE
 from ._common import (
-    apply_properties,
-    dump_node,
     fail,
     jtags,
     ok,
-    readback,
     require_model,
-    resolve_feature_path,
     unique_tag,
-    walk_features,
 )
 from ..async_handler.solver import async_solver
 
@@ -211,56 +206,7 @@ def _resolve_solution(model, solution_tag: str):
     return java.sol(solution_tag), None
 
 
-def solver_list_core(model, solution_tag: str) -> dict:
-    """Dump the solver tree of one configuration."""
-    node, error = _resolve_solution(model, solution_tag)
-    if error:
-        return error
-    errors: list = []
-    data = dump_node(node, "solution", with_selection=False)
-    data["features"] = walk_features(node, errors)
-    result = ok(solution=solution_tag, tree=data)
-    if errors:
-        result["read_errors"] = errors
-    return result
 
-
-def solver_set_core(model, solution_tag: str, feature_path: str,
-                    properties: dict) -> dict:
-    """Set properties on a solver-tree feature."""
-    node, error = _resolve_solution(model, solution_tag)
-    if error:
-        return error
-    target, _, _, error = resolve_feature_path(node, feature_path)
-    if error:
-        return error
-
-    report = apply_properties(target, properties)
-    report["success"] = not report["failed"]
-    report["path"] = f"{solution_tag}/{feature_path}"
-    if report["failed"]:
-        report["property_errors"] = report["failed"]
-    values = readback(target, report["applied"])
-    if values:
-        report["readback"] = values
-    return report
-
-
-def solver_toggle_core(model, solution_tag: str, feature_path: str,
-                       enabled: bool) -> dict:
-    """Enable or disable a solver-tree feature."""
-    node, error = _resolve_solution(model, solution_tag)
-    if error:
-        return error
-    target, _, _, error = resolve_feature_path(node, feature_path)
-    if error:
-        return error
-    try:
-        target.active(bool(enabled))
-        return ok(path=f"{solution_tag}/{feature_path}",
-                  active=bool(target.isActive()))
-    except Exception as exc:
-        return fail(f"Failed to toggle '{feature_path}': {exc}")
 
 
 def solutions_list_core(model) -> dict:
@@ -281,13 +227,11 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=READ)
     def study_list(model_name: Optional[str] = None) -> dict:
-        """List the studies in a model, with their step tags.
+        """
+
+        List the studies in a model, with their step tags.
 
         Args:
-            model_name: Model name (default: current model)
-
-        Returns:
-            Studies with their step tags.
         """
         model, error = require_model(model_name)
         if error:
@@ -301,7 +245,9 @@ def register(mcp: FastMCP) -> None:
         step_properties: Optional[dict] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Create a study together with its solution step.
+        """
+
+        Create a study together with its solution step.
 
         Args:
             study_type: Stationary, TimeDependent (or Transient), Eigenfrequency,
@@ -310,10 +256,6 @@ def register(mcp: FastMCP) -> None:
             step_properties: Properties set on the study step, e.g.
                 ``{"tlist": "range(0,60[s],3600[s])"}`` for a transient study or
                 ``{"freq": "range(1[kHz],1[kHz],10[kHz])"}`` for frequency domain
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created study and step.
         """
         model, error = require_model(model_name)
         if error:
@@ -330,7 +272,9 @@ def register(mcp: FastMCP) -> None:
         sweep_type: str = "sparse",
         model_name: Optional[str] = None,
     ) -> dict:
-        """Add a Parametric Sweep to an existing study.
+        """
+
+        Add a Parametric Sweep to an existing study.
 
         This is a Study ▸ Parametric Sweep feature, not a parameter edit: it
         creates the sweep node that re-solves the study once per value. Define the
@@ -344,10 +288,6 @@ def register(mcp: FastMCP) -> None:
             parameter_name: Parameter to sweep, e.g. 'U0'
             values: Values to sweep through; strings may carry units
             sweep_type: 'sparse' (default) or 'all' for a combinatorial sweep
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created sweep node with its property readback.
         """
         model, error = require_model(model_name)
         if error:
@@ -362,7 +302,9 @@ def register(mcp: FastMCP) -> None:
         wait: bool = True,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Solve a study, blocking or in the background.
+        """
+
+        Solve a study, blocking or in the background.
 
         ``wait=False`` is the path for long solves: the call returns immediately,
         the solver thread reports through ``study_progress``, and ``study_cancel``
@@ -380,22 +322,19 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=READ)
     def study_progress() -> dict:
-        """Report the background solver's status.
-
-        Returns:
-            Status, percentage, message, elapsed seconds and any error.
+        """
+        Report the background solver's status.
         """
         return ok(progress=async_solver.get_progress())
 
     @mcp.tool(annotations=DESTROY)
     def study_cancel() -> dict:
-        """Request cancellation of the running solve.
+        """
+
+        Request cancellation of the running solve.
 
         The flag is checked at solver checkpoints, so COMSOL may keep working for
         a while; full cancellation depends on the version and solver type.
-
-        Returns:
-            Whether a cancellation was requested.
         """
         if async_solver.cancel():
             return ok(
@@ -406,13 +345,12 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=WRITE)
     def study_wait(timeout: Optional[float] = None) -> dict:
-        """Wait for the background solve to finish.
+        """
+
+        Wait for the background solve to finish.
 
         Args:
             timeout: Maximum seconds to wait (default: wait indefinitely)
-
-        Returns:
-            Whether it completed, plus the final progress record.
         """
         completed = async_solver.wait(timeout=timeout)
         result = ok(completed=completed, progress=async_solver.get_progress())
@@ -425,90 +363,15 @@ def register(mcp: FastMCP) -> None:
         return result
 
     @mcp.tool(annotations=READ)
-    def study_solver_list(
-        solution_tag: str,
-        model_name: Optional[str] = None,
-    ) -> dict:
-        """Dump the solver configuration tree of one solution.
-
-        Shows time stepping, tolerances, linear solvers and continuation chains
-        with all their properties. Read-only; the same data appears under
-        ``solvers`` in ``audit_model``.
-
-        Args:
-            solution_tag: Solver configuration tag, e.g. 'sol1'
-            model_name: Model name (default: current model)
-
-        Returns:
-            Recursive solver feature tree.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        return solver_list_core(model, solution_tag)
-
-    @mcp.tool(annotations=WRITE)
-    def study_solver_set(
-        solution_tag: str,
-        feature_path: str,
-        properties: dict,
-        model_name: Optional[str] = None,
-    ) -> dict:
-        """Set properties on a solver-tree feature.
-
-        For example the time-step list and tolerances of ``sol1/t1``. Applied
-        values are read back. Keep a saved version before changing solver
-        settings: a bad solver configuration is hard to diagnose after the fact.
-
-        Args:
-            solution_tag: Solver configuration tag, e.g. 'sol1'
-            feature_path: Feature path ('t1' or nested 't1/direct1')
-            properties: ``{property: value}`` dict
-            model_name: Model name (default: current model)
-
-        Returns:
-            applied/failed lists plus readback values.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        return solver_set_core(model, solution_tag, feature_path, properties)
-
-    @mcp.tool(annotations=WRITE)
-    def study_solver_toggle(
-        solution_tag: str,
-        feature_path: str,
-        enabled: bool,
-        model_name: Optional[str] = None,
-    ) -> dict:
-        """Enable or disable a solver-tree feature.
-
-        Args:
-            solution_tag: Solver configuration tag, e.g. 'sol1'
-            feature_path: Feature path
-            enabled: True to enable, False to disable
-            model_name: Model name (default: current model)
-
-        Returns:
-            The new active state.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        return solver_toggle_core(model, solution_tag, feature_path, enabled)
-
-    @mcp.tool(annotations=READ)
     def study_solutions(model_name: Optional[str] = None) -> dict:
-        """List the solver configurations, one per computed solution.
+        """
+
+        List the solver configurations, one per computed solution.
 
         Solver Configurations live under Study in the Model Builder, which is why
         this tool is here and not in the results layer.
 
         Args:
-            model_name: Model name (default: current model)
-
-        Returns:
-            Solver configuration tags.
         """
         model, error = require_model(model_name)
         if error:

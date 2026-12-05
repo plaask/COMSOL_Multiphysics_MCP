@@ -20,10 +20,38 @@ logging.basicConfig(level=logging.INFO)
 logging.getLogger("mph").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
+# Conventions that hold for every tool, stated once here instead of repeated in
+# 83 docstrings. The three addressing arguments alone were 138 near-identical
+# lines, and the return envelope was described 83 times.
+INSTRUCTIONS = """\
+Tool names are `<layer>_<object>_<action>`. The layer is a branch of the COMSOL
+Model Builder — session, model, global, geometry, material, physics, mesh,
+study, result — or one of `node`, `catalog`, `audit`, `docs`. A physics topic is
+a value of `physics_type`, never part of a name.
+
+Every tool accepts three addressing arguments, all optional:
+
+  model_name      default: the session's current model
+  component_name  default: the component's first, by tag
+  geometry_name   default: that component's first geometry
+
+Omit them unless a model has several. A missing model returns an error naming
+`session_start` rather than raising.
+
+Responses are dicts with `success`. On success they carry the requested data; on
+failure `success` is false and `error` says what to do next. A property write
+that COMSOL rejected is always reported under `property_errors` — never
+swallowed — because a node that silently ignored its value is worse than a
+failed call.
+
+`node_create` / `node_get` / `node_set` / `node_delete` address any node of any
+branch by path: `geometry/geom1/blk1`, `physics/lb/es2/er1`,
+`result/numerical/gev1`, `solver/sol1/t1`."""
+
 
 def build_server(name: str = "COMSOL MCP") -> FastMCP:
     """Create the server with every tool and resource registered."""
-    mcp = FastMCP(name)
+    mcp = FastMCP(name, instructions=INSTRUCTIONS)
     for register in LAYERS:
         register(mcp)
     register_model_resources(mcp)

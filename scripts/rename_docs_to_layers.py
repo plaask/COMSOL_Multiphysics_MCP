@@ -152,6 +152,32 @@ _MERGED_CALLS = {
     "result_exports_list": lambda a: _first_arg("exports", a),
 }
 
+# Tools the node kernel absorbed. A doc that mentions them needs a path argument,
+# which cannot be synthesised from the old call shape, so the doc is left to a
+# human and --check reports it. Listed here so the check knows them.
+NODE_ABSORBED = {
+    "geometry_add_feature": "node_create('geometry/geom1', ...)",
+    "geometry_feature_delete": "node_delete('geometry/geom1/<tag>')",
+    "geometry_list_features": "node_get('geometry/geom1', deep=True)",
+    "physics_feature_create": "node_create('physics/<iface>', ...)",
+    "physics_feature_set": "node_set('physics/<iface>/<feature>', properties=...)",
+    "physics_feature_info": "node_get('physics/<iface>/<feature>')",
+    "physics_feature_properties": "node_get(..., properties_only=True)",
+    "physics_feature_toggle": "node_set(..., enabled=False)",
+    "physics_feature_delete": "node_delete('physics/<iface>/<feature>')",
+    "physics_set_feature_selection": "node_set(..., selection=[...])",
+    "physics_set_interface_selection": "node_set('physics/<iface>', selection=[...])",
+    "physics_interface_properties": "node_get(..., property_group=...)",
+    "physics_interface_set": "node_set(..., property_group=...)",
+    "result_node_create": "node_create('result/<group>', ...)",
+    "result_node_set": "node_set('result/<group>/<tag>', properties=...)",
+    "result_node_delete": "node_delete('result/<group>/<tag>')",
+    "study_solver_list": "node_get('solver/sol1', deep=True)",
+    "study_solver_set": "node_set('solver/sol1/<feature>', properties=...)",
+    "study_solver_toggle": "node_set('solver/sol1/<feature>', enabled=False)",
+    "global_parameter_get": "global_parameter_list",
+}
+
 # Calls whose arguments changed too, so a bare name swap would produce broken
 # examples. Applied after RENAME, longest first.
 CALL_REWRITES = [

@@ -185,11 +185,11 @@ comsol_mcp/
 └── tests/                           # 含 test_architecture.py 层级护栏
 ```
 
-## 🛠️ 可用工具（108 个）
+## 🛠️ 可用工具（83 个）
 
 工具名格式为 `<层>_<对象>_<动作>`。第一段是 COMSOL 模型开发器里的分支，**不是主题**：传热、声学、PDE 形式、波动光学、电化学都是 `physics_type` 的取值，共用同一套工具，不再各占命名空间。
 
-层按建模顺序排列。`result_` 之后是四个不属于模型树的层：`catalog_`（离线参考）、`audit_`（自省）、`docs_`（文档），以及 `physics_` 里的构建器工具。
+层按建模顺序排列。`node_` 是唯一不对应分支的层：每个分支对内部节点都提供同样的四个操作，所以只实现一次、用路径区分分支，不再按分支复制。`node_` 之后是四个不属于模型树的层：`catalog_`（离线参考）、`audit_`（自省）、`docs_`（文档），以及 `physics_` 里的构建器工具。
 
 ### 会话 Session（4）
 
@@ -226,28 +226,22 @@ comsol_mcp/
 | `global_function_create` | 建插值/解析/阶跃等函数 |
 | `global_function_set` | 改函数属性或数据表 |
 
-### 几何 Geometry（18）
+### 几何 Geometry（10）
 
 | 工具 | 说明 |
 |------|------|
 | `geometry_list` | 列出几何序列 |
 | `geometry_create` | 新建几何序列 |
-| `geometry_add_feature` | 添加任意几何特征并设属性 |
-| `geometry_add_feature` | 添加长方体 |
-| `geometry_add_feature` | 添加圆柱 |
-| `geometry_add_feature` | 添加球 |
-| `geometry_add_feature` | 添加 2D 矩形 |
-| `geometry_add_feature` | 添加 2D 圆 |
+| `geometry_add_feature` | 添加 135 种几何类型中的任意一种，图元可用简写参数 |
 | `geometry_boolean_union` | 布尔并集 |
 | `geometry_boolean_difference` | 布尔差集 |
 | `geometry_import` | 导入 CAD 文件 |
 | `geometry_build` | 构建几何序列 |
-| `geometry_list_features` | 列出几何特征 |
 | `geometry_selection_create_box` | 按坐标建命名 Box 选择 |
 | `geometry_selection_create_sides` | 建左/右/上/下四条边选择 |
-| `geometry_feature_delete` | 删除特征并重建 |
-| `geometry_set_feature_selection` | 设置特征的实体选择 |
 | `geometry_boundary_info` | 包围盒、逐边界长度、相邻域 |
+
+单个特征的读取、修改与删除走 `node_` 工具。
 
 ### 材料 Materials（4）
 
@@ -258,9 +252,9 @@ comsol_mcp/
 | `material_assign` | 建材料并填入内置物性值 |
 | `material_delete` | 删除材料 |
 
-### 物理场 Physics（19）
+### 物理场 Physics（9）
 
-一个工具加任意接口，一个工具建任意边界条件，特征工具支持任意嵌套深度。主题只是形参值。
+一个工具加任意接口，一个工具建一批边界条件。主题只是形参值；单个特征走 `node_` 工具。
 
 | 工具 | 说明 |
 |------|------|
@@ -268,16 +262,6 @@ comsol_mcp/
 | `physics_add` | 按类型添加任意接口，含电池与光学接口 |
 | `physics_remove` | 删除接口 |
 | `physics_list_features` | 列出特征、选择集与启用状态 |
-| `physics_feature_info` | 读任意深度的单个特征 |
-| `physics_feature_create` | 建特征，可选嵌套 |
-| `physics_feature_set` | 设特征属性并回读 |
-| `physics_feature_properties` | 列出 COMSOL 接受的属性名 |
-| `physics_feature_toggle` | 启用或禁用特征 |
-| `physics_feature_delete` | 删除特征 |
-| `physics_set_feature_selection` | 修改特征的选择集 |
-| `physics_set_interface_selection` | 限定接口在哪些域求解 |
-| `physics_interface_properties` | 读接口级属性组 |
-| `physics_interface_set` | 写接口级属性组 |
 | `physics_boundary_create` | 建边界或域条件 |
 | `physics_coupling_add` | 添加多物理场耦合 |
 | `physics_builder_generate` | 生成自定义接口（.mphphb） |
@@ -293,7 +277,7 @@ comsol_mcp/
 | `mesh_create` | 构建网格，缺序列时自动创建 |
 | `mesh_info` | 特征、几何绑定与统计 |
 
-### 研究 Study（12）
+### 研究 Study（8）
 
 一个层，因为研究、参数化扫描、求解与求解器配置在模型开发器里就是同一个分支。
 
@@ -303,32 +287,42 @@ comsol_mcp/
 | `study_create` | 建研究及其求解步骤 |
 | `study_sweep_setup` | 给研究加参数化扫描 |
 | `study_solve` | 求解，阻塞或后台 |
-| `study_solve` | 启动后台求解 |
 | `study_progress` | 查询后台求解状态 |
 | `study_cancel` | 请求取消 |
 | `study_wait` | 等待后台求解结束 |
-| `study_solver_list` | 导出求解器配置树 |
-| `study_solver_set` | 设求解器特征属性 |
-| `study_solver_toggle` | 启用或禁用求解器特征 |
 | `study_solutions` | 列出求解器配置 |
 
-### 结果 Results（13）
+求解器配置节点通过 `node_get` / `node_set` 按 `solver/sol1/...` 路径读写。
+
+### 结果 Results（7）
 
 | 工具 | 说明 |
 |------|------|
-| `result_evaluate` | 在数据集上求表达式 |
-| `result_evaluate` | 求全局表达式为标量 |
+| `result_evaluate` | 在数据集上求表达式，或求标量 |
 | `result_inner_values` | 内层解取值（时间步） |
 | `result_outer_values` | 外层解取值（扫描工况） |
 | `result_interpolate` | 在任意坐标处求值 |
 | `result_numerical_evaluate` | 求派生值节点 |
-| `result_node_create` | 建派生值/数据集/导出/表格节点 |
-| `result_node_set` | 设结果节点属性 |
-| `result_node_delete` | 删除结果节点 |
 | `result_export` | 运行导出节点（数据或图片） |
-| `result_list` | 列出导出节点 |
-| `result_list` | 列出绘图节点 |
-| `result_list` | 列出数据集 |
+| `result_list` | 列出数据集、绘图或导出节点 |
+
+结果节点本身通过 `node_` 工具创建与修改。
+
+### 节点内核 Node Kernel（4）
+
+每个分支都提供的那四个操作，只实现一次。路径第一段选分支，因此特征、结果节点、求解器节点用同一种写法：
+
+```
+geometry/geom1/blk1     physics/lb/es2/er1
+result/numerical/gev1   solver/sol1/t1
+```
+
+| 工具 | 说明 |
+|------|------|
+| `node_create` | 建节点，实体维度由目录决定 |
+| `node_get` | 读节点、其子节点、属性名或属性组 |
+| `node_set` | 设属性、选择集或启用标志 |
+| `node_delete` | 删除节点 |
 
 ### 离线目录 Catalog（7）
 
@@ -352,7 +346,7 @@ comsol_mcp/
 | `audit_diff` | 结构化比较两份审计 JSON |
 | `audit_export_java` | 导出为 Java API 源码 |
 
-### 文档 Documentation（8）
+### 文档 Documentation（7）
 
 | 工具 | 说明 |
 |------|------|

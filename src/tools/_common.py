@@ -212,7 +212,11 @@ def resolve_feature_path(container, path: str):
                 f"Feature '{tag}' not found at path '{walked}'. "
                 f"Available here: {siblings}"
             )
-        listing = node.feature()
+        # Only descend when another segment follows. A leaf feature need not
+        # expose feature() at all, and asking it for children on the last segment
+        # raised AttributeError before this check existed.
+        if index + 1 < len(parts):
+            listing = node.feature()
     return node, container, parts[-1], None
 
 
@@ -237,13 +241,17 @@ def resolve_result_group(model, group: str):
 # Selections
 # ---------------------------------------------------------------------------
 
-def apply_selection(java_node, selection):
+def apply_selection(java_node, selection, group: Optional[str] = None):
     """Apply a selection of entity numbers, ``'all'``, or a named selection.
+
+    `group` picks one of a node's selection groups. Chamfer and Fillet take a
+    ``point`` group and booleans take ``input`` / ``input2``; without a group the
+    node's default selection is written.
 
     Returns ``{'selection': ...}`` on success or ``{'selection_error': str}``.
     """
     try:
-        handle = java_node.selection()
+        handle = java_node.selection(group) if group else java_node.selection()
         if selection == "all":
             handle.all()
             return {"selection": "all"}
@@ -254,7 +262,11 @@ def apply_selection(java_node, selection):
         handle.set(entities)
         return {"selection": entities}
     except Exception as exc:
-        return {"selection_error": str(exc)}
+        hint = ""
+        if group:
+            hint = (f" Group '{group}' may not exist on this node; Chamfer and "
+                    "Fillet take 'point', booleans take 'input'/'input2'.")
+        return {"selection_error": str(exc) + hint}
 
 
 def apply_entity_selection(java_node, boundaries=None, domains=None,

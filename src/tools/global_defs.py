@@ -206,18 +206,15 @@ def register(mcp: FastMCP) -> None:
         model_name: Optional[str] = None,
         evaluate: bool = False,
     ) -> dict:
-        """Read one Global Definitions parameter.
+        """
+
+        Read one Global Definitions parameter.
 
         Returns the value, the expression (when ``evaluate`` is False) and the
         description, so a separate description-lookup tool is unnecessary.
 
         Args:
             name: Parameter name
-            model_name: Model name (default: current model)
-            evaluate: True returns the numerical value, False the expression
-
-        Returns:
-            Parameter value with description.
         """
         model, error = require_model(model_name)
         if error:
@@ -231,7 +228,9 @@ def register(mcp: FastMCP) -> None:
         model_name: Optional[str] = None,
         description: Optional[str] = None,
     ) -> dict:
-        """Set a Global Definitions parameter, creating it when absent.
+        """
+
+        Set a Global Definitions parameter, creating it when absent.
 
         ``description`` also replaces the old separate description-setting tool:
         omitting it leaves the existing description untouched.
@@ -239,11 +238,6 @@ def register(mcp: FastMCP) -> None:
         Args:
             name: Parameter name
             value: Value with optional unit, e.g. "5[V]", "1.5[mm]"
-            model_name: Model name (default: current model)
-            description: Optional new description; omit to keep the current one
-
-        Returns:
-            Confirmation with the new value.
         """
         model, error = require_model(model_name)
         if error:
@@ -255,14 +249,11 @@ def register(mcp: FastMCP) -> None:
         model_name: Optional[str] = None,
         evaluate: bool = False,
     ) -> dict:
-        """List every Global Definitions parameter with values and descriptions.
+        """
+
+        List every Global Definitions parameter with values and descriptions.
 
         Args:
-            model_name: Model name (default: current model)
-            evaluate: True returns numerical values, False the expressions
-
-        Returns:
-            All parameters with values and descriptions.
         """
         model, error = require_model(model_name)
         if error:
@@ -278,7 +269,9 @@ def register(mcp: FastMCP) -> None:
         properties: Optional[dict] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Create a Global Definitions function.
+        """
+
+        Create a Global Definitions function.
 
         This is the missing piece for from-scratch battery models: OCV curves are
         Interpolation functions, not analytic expressions. Pass
@@ -297,10 +290,6 @@ def register(mcp: FastMCP) -> None:
             funcname: Name callable in expressions, e.g. 'U_neg' -> U_neg(x)
             table: Data rows ``[[x0,y0],[x1,y1],...]`` for Interpolation
             properties: Extra properties (fununit, interp, expr, args, ...)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created function with property readback.
         """
         model, error = require_model(model_name)
         if error:
@@ -321,17 +310,15 @@ def register(mcp: FastMCP) -> None:
         funcname: Optional[str] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Update an existing Global Definitions function.
+        """
+
+        Update an existing Global Definitions function.
 
         Args:
             tag: Function tag, e.g. 'int1'
             properties: ``{property: value}`` dict
             table: New data rows for Interpolation functions
             funcname: New callable name
-            model_name: Model name (default: current model)
-
-        Returns:
-            applied/failed lists plus readback values.
         """
         model, error = require_model(model_name)
         if error:

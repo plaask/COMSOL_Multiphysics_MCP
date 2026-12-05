@@ -205,14 +205,11 @@ def register(mcp: FastMCP) -> None:
         component_name: Optional[str] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """List mesh sequences by their COMSOL Java tag.
+        """
+
+        List mesh sequences by their COMSOL Java tag.
 
         Args:
-            component_name: Component tag (default: every component)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Mesh tags with component and label.
         """
         model, error = require_model(model_name)
         if error:
@@ -226,19 +223,15 @@ def register(mcp: FastMCP) -> None:
         component_name: Optional[str] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Create a mesh sequence without running it.
+        """
+
+        Create a mesh sequence without running it.
 
         Use this when size or distribution features must be configured before the
         mesh is built; otherwise ``mesh_create`` is the shorter path.
 
         Args:
             mesh_name: Mesh sequence tag (default 'mesh1')
-            geometry_name: Geometry tag (default: first geometry)
-            component_name: Component tag (default: first component)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created mesh tag and the geometry it is bound to.
         """
         model, error = require_model(model_name)
         if error:
@@ -255,18 +248,13 @@ def register(mcp: FastMCP) -> None:
         auto_create: bool = True,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Build a mesh, creating the sequence first when none exists.
+        """
+
+        Build a mesh, creating the sequence first when none exists.
 
         Args:
             mesh_name: Mesh sequence tag (default: every existing sequence, or
                 'mesh1' when one has to be created)
-            geometry_name: Geometry tag used when creating a sequence
-            component_name: Component tag (default: first component)
-            auto_create: Create a missing sequence instead of failing (default True)
-            model_name: Model name (default: current model)
-
-        Returns:
-            The meshes that were built.
         """
         model, error = require_model(model_name)
         if error:
@@ -282,15 +270,12 @@ def register(mcp: FastMCP) -> None:
         component_name: Optional[str] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Report one mesh sequence: its features, geometry binding and statistics.
+        """
+
+        Report one mesh sequence: its features, geometry binding and statistics.
 
         Args:
             mesh_name: Mesh tag (default: first mesh)
-            component_name: Component tag (default: first component)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Mesh tag, component, geometry, features and element statistics.
         """
         model, error = require_model(model_name)
         if error:

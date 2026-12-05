@@ -17,14 +17,15 @@ import pytest
 from src.tools import LAYERS
 from tests.conftest import FakeMCP, register_all
 
-# The twelve layers, in Model Builder order. `session`, `model`, `catalog`, `audit`
-# and `docs` are not branches of the tree but are still single-purpose domains.
+# The twelve layers, in Model Builder order. `session`, `model`, `node`, `catalog`,
+# `audit` and `docs` are not branches of the tree but are still single-purpose
+# domains. `node` owns the action axis that every branch shares.
 LAYER_NAMES = [
     "session", "model", "global", "geometry", "material",
-    "physics", "mesh", "study", "result", "catalog", "audit", "docs",
+    "physics", "mesh", "study", "result", "node", "catalog", "audit", "docs",
 ]
 
-EXPECTED_TOTAL = 98
+EXPECTED_TOTAL = 83
 
 # Topic words that must never appear as a tool-name segment: a topic is a value of
 # `physics_type`, not a layer.
@@ -159,7 +160,8 @@ def test_layers_register_in_tree_order():
 
     expected = [
         "session", "model", "global_defs", "geometry", "material",
-        "physics", "mesh", "study", "result", "catalog", "audit", "embedded",
+        "physics", "mesh", "study", "result", "node", "catalog", "audit",
+        "embedded",
     ]
     assert modules == expected, (
         f"registration order drifts from the Model Builder order: {modules}"

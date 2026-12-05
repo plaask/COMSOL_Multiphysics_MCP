@@ -587,7 +587,9 @@ def register_knowledge_tools(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=READ)
     def docs_get(topic: str) -> dict:
-        """Get one embedded documentation topic.
+        """
+
+        Get one embedded documentation topic.
 
         Available topics:
 
@@ -599,24 +601,21 @@ def register_knowledge_tools(mcp: FastMCP) -> None:
 
         Args:
             topic: Topic name; ``docs_list`` enumerates them
-
-        Returns:
-            The topic's title, description and full content.
         """
         return get_docs(topic)
 
     @mcp.tool(annotations=READ)
     def docs_list() -> dict:
-        """List the embedded documentation topics.
-
-        Returns:
-            Topic names with titles, descriptions and keywords.
+        """
+        List the embedded documentation topics.
         """
         return list_docs()
 
     @mcp.tool(annotations=READ)
     def docs_guide(physics_type: str) -> dict:
-        """Get a quick reference for one physics topic.
+        """
+
+        Get a quick reference for one physics topic.
 
         Returns the exact ``physics_add`` call, the common boundary condition
         types, the usual result expressions and the topic-specific pitfalls.
@@ -627,15 +626,14 @@ def register_knowledge_tools(mcp: FastMCP) -> None:
 
         Args:
             physics_type: Topic name
-
-        Returns:
-            The call to make, boundary conditions, expressions and tips.
         """
         return get_physics_guide(physics_type)
 
     @mcp.tool(annotations=READ)
     def docs_troubleshoot(error_type: str, context: Optional[str] = None) -> dict:
-        """Get troubleshooting steps for a common failure.
+        """
+
+        Get troubleshooting steps for a common failure.
 
         Common error types: geometry_build_failed, mesh_failed,
         solver_no_convergence, memory_error, license_error.
@@ -643,30 +641,28 @@ def register_knowledge_tools(mcp: FastMCP) -> None:
         Args:
             error_type: Failure category
             context: Optional detail to include in the response
-
-        Returns:
-            Likely causes and the steps that resolve them.
         """
         return get_troubleshoot(error_type, context)
 
     @mcp.tool(annotations=READ)
     def docs_best_practices(category: str) -> dict:
-        """Get modelling best practices for one area.
+        """
+
+        Get modelling best practices for one area.
 
         Categories: geometry, mesh, physics, solver, results.
 
         Args:
             category: Area name
-
-        Returns:
-            Best practices for that area.
         """
         return get_best_practices(category)
 
     @mcp.tool(annotations=READ)
     def docs_pdf_search(query: str, n_results: int = 5,
                         module: Optional[str] = None) -> dict:
-        """Semantic search over the indexed COMSOL PDF documentation.
+        """
+
+        Semantic search over the indexed COMSOL PDF documentation.
 
         Requires the vector knowledge base to be built
         (``scripts/build_knowledge_base.py``); ``docs_pdf_status`` reports whether
@@ -678,18 +674,12 @@ def register_knowledge_tools(mcp: FastMCP) -> None:
             n_results: Number of results (default 5, max 20)
             module: Restrict to one module, e.g. "CFD_Module",
                 "Heat_Transfer_Module"
-
-        Returns:
-            Relevant documentation snippets.
         """
         return get_pdf_search(query, n_results, module)
 
     @mcp.tool(annotations=READ)
     def docs_pdf_status() -> dict:
-        """Report the state of the PDF search index.
-
-        Returns:
-            Whether the knowledge base is built, how many documents it holds, and
-            every documentation module available for search.
+        """
+        Report the state of the PDF search index.
         """
         return get_pdf_search_status()

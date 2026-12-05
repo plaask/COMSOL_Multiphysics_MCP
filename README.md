@@ -187,16 +187,18 @@ comsol_mcp/
     └── test_basic.py                # Versioning utilities
 ```
 
-## Available Tools (108 total)
+## Available Tools (83 total)
 
 The name of a tool is `<layer>_<object>_<action>`. The first segment is a branch of
 the COMSOL Model Builder, never a topic: heat transfer, acoustics, PDE forms,
 wave optics and electrochemistry are all values of `physics_type`, so they share
 one set of tools instead of getting a namespace each.
 
-Layers appear in build order. After `result_` come four layers that are not part of
-the model tree: `catalog_` (offline reference), `audit_` (introspection), `docs_`
-(documentation) and `physics_`'s builder tools.
+Layers appear in build order. `node_` is the one layer that is not a branch: every
+branch offers the same four operations on the nodes inside it, so those live once
+and take a path instead of being copied per branch. After `node_` come four more
+layers that are not part of the model tree: `catalog_` (offline reference),
+`audit_` (introspection), `docs_` (documentation) and `physics_`'s builder tools.
 
 ### Session (4)
 
@@ -233,28 +235,22 @@ the model tree: `catalog_` (offline reference), `audit_` (introspection), `docs_
 | `global_function_create` | Create an Interpolation/Analytic/... function |
 | `global_function_set` | Update a function's properties or table |
 
-### Geometry (18)
+### Geometry (10)
 
 | Tool | Description |
 |------|-------------|
 | `geometry_list` | List geometry sequences |
 | `geometry_create` | Create a geometry sequence |
-| `geometry_add_feature` | Add any geometry feature with properties |
-| `geometry_add_feature` | Add a block |
-| `geometry_add_feature` | Add a cylinder |
-| `geometry_add_feature` | Add a sphere |
-| `geometry_add_feature` | Add a 2D rectangle |
-| `geometry_add_feature` | Add a 2D circle |
+| `geometry_add_feature` | Add any of the 135 geometry types, with shorthand for primitives |
 | `geometry_boolean_union` | Union objects |
 | `geometry_boolean_difference` | Subtract objects |
 | `geometry_import` | Import a CAD file |
 | `geometry_build` | Build the sequence |
-| `geometry_list_features` | List the sequence's features |
 | `geometry_selection_create_box` | Create a named Box selection |
 | `geometry_selection_create_sides` | Create left/right/top/bottom selections |
-| `geometry_feature_delete` | Remove a feature and rebuild |
-| `geometry_set_feature_selection` | Set a feature's entity selection |
 | `geometry_boundary_info` | Bounding box, per-boundary measure, adjacency |
+
+Individual features are read, edited and deleted through the `node_` tools.
 
 ### Materials (4)
 
@@ -265,10 +261,11 @@ the model tree: `catalog_` (offline reference), `audit_` (introspection), `docs_
 | `material_assign` | Create a material filled with built-in values |
 | `material_delete` | Remove a material |
 
-### Physics (19)
+### Physics (9)
 
-One tool adds any interface, one tool creates any boundary condition, and the
-feature tools work at any nesting depth. Topics are parameter values.
+One tool adds any interface and one creates a whole batch of boundary
+conditions. Topics are parameter values; individual features are reached through
+the `node_` tools.
 
 | Tool | Description |
 |------|-------------|
@@ -276,16 +273,6 @@ feature tools work at any nesting depth. Topics are parameter values.
 | `physics_add` | Add any interface by type, including battery and optics ones |
 | `physics_remove` | Remove an interface |
 | `physics_list_features` | List features with selection and state |
-| `physics_feature_info` | Read one feature at any depth |
-| `physics_feature_create` | Create a feature, optionally nested |
-| `physics_feature_set` | Set feature properties, with readback |
-| `physics_feature_properties` | List the property names COMSOL accepts |
-| `physics_feature_toggle` | Enable or disable a feature |
-| `physics_feature_delete` | Delete a feature |
-| `physics_set_feature_selection` | Change a feature's selection |
-| `physics_set_interface_selection` | Restrict where an interface is solved |
-| `physics_interface_properties` | Read an interface-level property group |
-| `physics_interface_set` | Write an interface-level property group |
 | `physics_boundary_create` | Create boundary or domain conditions |
 | `physics_coupling_add` | Add a multiphysics coupling |
 | `physics_builder_generate` | Generate a custom interface (.mphphb) |
@@ -312,32 +299,45 @@ configuration are one branch of the tree.
 | `study_create` | Create a study with a solution step |
 | `study_sweep_setup` | Add a Parametric Sweep to a study |
 | `study_solve` | Solve, blocking or in the background |
-| `study_solve` | Start a background solve |
 | `study_progress` | Report the background solver's status |
 | `study_cancel` | Request cancellation |
 | `study_wait` | Wait for the background solve |
-| `study_solver_list` | Dump the solver configuration tree |
-| `study_solver_set` | Set properties on a solver-tree feature |
-| `study_solver_toggle` | Enable or disable a solver feature |
 | `study_solutions` | List the solver configurations |
 
-### Results (13)
+Solver-configuration nodes are read and edited through `node_get` /
+`node_set` on a `solver/sol1/...` path.
+
+### Results (7)
 
 | Tool | Description |
 |------|-------------|
-| `result_evaluate` | Evaluate expressions on a dataset |
-| `result_evaluate` | Evaluate a global expression to a scalar |
+| `result_evaluate` | Evaluate expressions on a dataset, or to a scalar |
 | `result_inner_values` | Inner solution values (time steps) |
 | `result_outer_values` | Outer solution values (sweep cases) |
 | `result_interpolate` | Evaluate at arbitrary coordinates |
 | `result_numerical_evaluate` | Evaluate a Derived Values node |
-| `result_node_create` | Create a derived-value/dataset/export/table node |
-| `result_node_set` | Set a results-node property |
-| `result_node_delete` | Delete a results node |
 | `result_export` | Run an export node (data or image) |
-| `result_list` | List export nodes |
-| `result_list` | List plot nodes |
-| `result_list` | List data sets |
+| `result_list` | List data sets, plots or export nodes |
+
+Result nodes themselves are created and edited through the `node_` tools.
+
+### Node Kernel (4)
+
+One implementation of the four operations every branch of the tree offers. The
+path's first segment picks the branch, so a feature, a result node and a solver
+node are addressed the same way:
+
+```
+geometry/geom1/blk1     physics/lb/es2/er1
+result/numerical/gev1   solver/sol1/t1
+```
+
+| Tool | Description |
+|------|-------------|
+| `node_create` | Create a node, resolving its entity dimension from the catalog |
+| `node_get` | Read it, its children, its property names or a property group |
+| `node_set` | Set properties, a selection or an active flag |
+| `node_delete` | Remove it |
 
 ### Offline Catalog (7)
 
@@ -363,7 +363,7 @@ they carry — for all 291 interfaces, not only the electrochemistry ones.
 | `audit_diff` | Structurally diff two audit JSON files |
 | `audit_export_java` | Export the model as Java API source |
 
-### Documentation (8)
+### Documentation (7)
 
 | Tool | Description |
 |------|-------------|

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.tools import _common, catalog, physics, physics_registry
+from src.tools import _common, catalog, node, physics, physics_registry
 from src.tools.electrochemistry_data import (
     ELECTROCHEMISTRY_INTERFACES,
     INTERFACE_CATEGORIES,
@@ -371,13 +371,14 @@ class FakeModel:
 
 
 def build_tools(monkeypatch, physics_node=None):
-    """Register the physics layer against a fake model holding one interface."""
+    """Register the physics and node layers against a fake model."""
     if physics_node is None:
         physics_node = FakePhysics()
     model = FakeModel(physics_node)
     monkeypatch.setattr(_common.session_manager, "get_model", lambda name=None: model)
     mcp = FakeMCP()
     physics.register(mcp)
+    node.register(mcp)
     return mcp.tools
 
 
@@ -387,8 +388,9 @@ def build_tools(monkeypatch, physics_node=None):
 
 def test_interface_is_added_by_the_generic_tool(monkeypatch):
     """physics_add replaces electrochemistry_add_interface."""
-    node = FakePhysics(tag="tcd", physics_type="TertiaryCurrentDistributionNernstPlanck")
-    tools = build_tools(monkeypatch, node)
+    node_module = FakePhysics(tag="tcd",
+                             physics_type="TertiaryCurrentDistributionNernstPlanck")
+    tools = build_tools(monkeypatch, node_module)
 
     result = tools["physics_add"](
         physics_type="SecondaryCurrentDistribution", physics_tag="cd1"
@@ -403,27 +405,27 @@ def test_boundary_feature_gets_the_boundary_dimension(monkeypatch):
     """No caller-supplied dim: the catalog says ElectrodeSurface is a boundary."""
     tools = build_tools(monkeypatch)
 
-    result = tools["physics_feature_create"](
-        "cd1", "ElectrodeSurface",
+    result = tools["node_create"](
+        "physics/cd1", "ElectrodeSurface",
         selection=[1, 2],
-        physics_type_hint="SecondaryCurrentDistribution",
+        type_hint="SecondaryCurrentDistribution",
     )
 
     assert result["success"] is True, result
-    assert result["feature"]["dimension"] == 2
-    assert result["feature"]["selection"] == [1, 2]
-    assert result["feature"]["type_readback"] == "ElectrodeSurface"
+    assert result["dimension"] == 2
+    assert result["selection"] == [1, 2]
+    assert result["node"]["type"] == "ElectrodeSurface"
 
 
 def test_rejected_property_is_reported(monkeypatch):
-    node = FakePhysics(rejected_properties={"badprop"})
-    tools = build_tools(monkeypatch, node)
+    node_module = FakePhysics(rejected_properties={"badprop"})
+    tools = build_tools(monkeypatch, node_module)
 
-    result = tools["physics_feature_create"](
-        "cd1", "ElectrodeSurface",
+    result = tools["node_create"](
+        "physics/cd1", "ElectrodeSurface",
         selection=[1],
         properties={"badprop": "1"},
-        physics_type_hint="SecondaryCurrentDistribution",
+        type_hint="SecondaryCurrentDistribution",
     )
 
     assert result["success"] is False
@@ -433,10 +435,10 @@ def test_rejected_property_is_reported(monkeypatch):
 def test_unknown_feature_reports_the_catalog_next_step(monkeypatch):
     tools = build_tools(monkeypatch)
 
-    result = tools["physics_feature_create"](
-        "cd1", "MadeUpFeature",
+    result = tools["node_create"](
+        "physics/cd1", "MadeUpFeature",
         selection=[1],
-        physics_type_hint="SecondaryCurrentDistribution",
+        type_hint="SecondaryCurrentDistribution",
     )
 
     assert result["success"] is False
@@ -446,90 +448,87 @@ def test_unknown_feature_reports_the_catalog_next_step(monkeypatch):
 
 def test_subfeature_is_created_under_its_parent(monkeypatch):
     """An ElectrodeReaction lives under an ElectrodeSurface, not at interface level."""
-    node = FakePhysics()
-    tools = build_tools(monkeypatch, node)
-    parent = node.features.create("es1", "ElectrodeSurface", 2)
+    node_module = FakePhysics()
+    tools = build_tools(monkeypatch, node_module)
+    parent = node_module.features.create("es1", "ElectrodeSurface", 2)
 
-    result = tools["physics_feature_create"](
-        "cd1", "DoubleLayerCapacitance",
-        parent="es1",
+    result = tools["node_create"](
+        "physics/cd1/es1", "DoubleLayerCapacitance",
         selection=[1],
-        physics_type_hint="SecondaryCurrentDistribution",
+        type_hint="SecondaryCurrentDistribution",
     )
 
     assert result["success"] is True, result
-    assert result["feature"]["parent_feature"] == "es1"
     child_types = [f.getType() for f in parent._children.items.values()]
     assert "DoubleLayerCapacitance" in child_types
 
 
 def test_singleton_feature_reuses_the_existing_instance(monkeypatch):
     """LumpedBattery ships one CellEquilibriumPotential; COMSOL allows no second."""
-    node = FakePhysics(tag="lb1", physics_type="LumpedBattery")
-    node.features.create("cep1", "CellEquilibriumPotential", 3)
-    tools = build_tools(monkeypatch, node)
+    node_module = FakePhysics(tag="lb1", physics_type="LumpedBattery")
+    node_module.features.create("cep1", "CellEquilibriumPotential", 3)
+    tools = build_tools(monkeypatch, node_module)
 
-    result = tools["physics_feature_create"](
-        "lb1", "CellEquilibriumPotential",
-        physics_type_hint="LumpedBattery",
+    result = tools["node_create"](
+        "physics/lb1", "CellEquilibriumPotential",
+        type_hint="LumpedBattery",
         properties={"Eeq": "3.7[V]"},
     )
 
     assert result["success"] is True, result
-    assert result["feature"]["reused_default_instance"] is True
-    assert result["feature"]["tag"] == "cep1"
-    assert node.features.items["cep1"].props == {"Eeq": "3.7[V]"}
+    assert result["tag"] == "cep1"
+    assert node_module.features.items["cep1"].props == {"Eeq": "3.7[V]"}
 
 
 def test_feature_properties_are_listed(monkeypatch):
-    node = FakePhysics()
-    tools = build_tools(monkeypatch, node)
-    node.features.create("f1", "ElectrodeSurface", 2)
+    node_module = FakePhysics()
+    tools = build_tools(monkeypatch, node_module)
+    node_module.features.create("f1", "ElectrodeSurface", 2)
 
-    result = tools["physics_feature_properties"]("cd1", "f1")
+    result = tools["node_get"]("physics/cd1/f1", properties_only=True)
 
     assert result["success"] is True
     assert result["properties"] == ["a", "b", "c"]
-    assert result["type"] == "ElectrodeSurface"
 
 
 def test_feature_selection_can_be_changed(monkeypatch):
-    node = FakePhysics()
-    tools = build_tools(monkeypatch, node)
-    feature = node.features.create("f1", "Insulation", 2)
+    node_module = FakePhysics()
+    tools = build_tools(monkeypatch, node_module)
+    feature = node_module.features.create("f1", "Insulation", 2)
 
-    result = tools["physics_set_feature_selection"]("cd1", "f1", [4, 5])
+    result = tools["node_set"]("physics/cd1/f1", selection=[4, 5])
 
     assert result["success"] is True, result
     assert feature.selection().values == [4, 5]
 
-    missing = tools["physics_set_feature_selection"]("cd1", "missing", [1])
+    missing = tools["node_set"]("physics/cd1/missing", selection=[1])
     assert missing["success"] is False
 
 
 def test_interface_property_group_is_readable(monkeypatch):
-    node = FakePhysicsWithGroups()
-    tools = build_tools(monkeypatch, node)
+    node_module = FakePhysicsWithGroups()
+    tools = build_tools(monkeypatch, node_module)
 
-    result = tools["physics_interface_properties"]("cd1", "BatterySettings")
+    result = tools["node_get"]("physics/cd1", property_group="BatterySettings")
 
     assert result["success"] is True
     assert result["properties"]["I_app"] == "1[A]"
     # internal COMSOL inputs are filtered out
     assert not any(key.startswith("minput_") for key in result["properties"])
 
-    missing = tools["physics_interface_properties"]("cd1", "NoGroup")
+    missing = tools["node_get"]("physics/cd1", property_group="NoGroup")
     assert missing["success"] is False
 
 
 def test_interface_property_group_is_writable(monkeypatch):
-    node = FakePhysicsWithGroups()
-    tools = build_tools(monkeypatch, node)
+    node_module = FakePhysicsWithGroups()
+    tools = build_tools(monkeypatch, node_module)
 
-    result = tools["physics_interface_set"](
-        "cd1", "BatterySettings", {"I_app": "-2.3[A]"}
+    result = tools["node_set"](
+        "physics/cd1", property_group="BatterySettings",
+        properties={"I_app": "-2.3[A]"},
     )
 
     assert result["success"] is True, result
-    assert result["updated_values"]["I_app"] == "-2.3[A]"
+    assert result["readback"]["I_app"] == "-2.3[A]"
     assert "property_errors" not in result

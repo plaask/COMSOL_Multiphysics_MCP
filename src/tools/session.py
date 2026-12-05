@@ -265,21 +265,18 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=DESTROY)
     def session_disconnect() -> dict:
-        """Disconnect and destroy the client, clearing every loaded model.
+        """
+
+        Disconnect and destroy the client, clearing every loaded model.
 
         Unsaved in-memory edits are lost. Call ``model_save`` or
         ``model_save_version`` first.
-
-        Returns:
-            Confirmation.
         """
         return session_manager.disconnect()
 
     @mcp.tool(annotations=READ)
     def session_status() -> dict:
-        """Report the current session: connection, version, loaded models.
-
-        Returns:
-            Session state with every loaded model and which one is current.
+        """
+        Report the current session: connection, version, loaded models.
         """
         return session_manager.get_status()

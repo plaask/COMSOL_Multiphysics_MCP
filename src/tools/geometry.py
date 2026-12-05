@@ -17,7 +17,7 @@ from typing import Optional, Sequence
 
 from mcp.server.fastmcp import FastMCP
 
-from ._annotations import DESTROY, READ, WRITE, WRITE_IDEMPOTENT
+from ._annotations import READ, WRITE
 from ._common import (
     fail,
     jtags,
@@ -190,30 +190,6 @@ def geometry_build_core(model, geometry_name: Optional[str] = None,
     return result
 
 
-def geometry_list_features_core(model, geometry_name: Optional[str] = None,
-                                component_name: Optional[str] = None) -> dict:
-    """List the features of a geometry sequence."""
-    geometry, error = _with_geometry(model, geometry_name, component_name)
-    if error:
-        return error
-    features = []
-    for tag in jtags(geometry.feature().tags()):
-        item = {"name": tag}
-        try:
-            feature = geometry.feature(tag)
-            item["type"] = str(feature.getType())
-            label = str(feature.label())
-            if label and "\ufffd" not in label:
-                item["label"] = label
-            try:
-                item["active"] = bool(feature.isActive())
-            except Exception:
-                pass
-        except Exception as exc:
-            item["error"] = str(exc)
-        features.append(item)
-    return ok(features=features, count=len(features))
-
 
 def geometry_add_feature_core(model, feature_type: str,
                               geometry_name: Optional[str] = None,
@@ -244,66 +220,6 @@ def geometry_import_core(model, file_path: str,
     )
 
 
-def geometry_feature_delete_core(model, feature_tag: str,
-                                 component_name: Optional[str] = None,
-                                 geometry_name: Optional[str] = None) -> dict:
-    """Remove a feature from a geometry sequence."""
-    geometry, error = _with_geometry(model, geometry_name, component_name)
-    if error:
-        return error
-    try:
-        geometry.feature().remove(feature_tag)
-    except Exception as exc:
-        return fail(
-            f"Failed to remove geometry feature '{feature_tag}': {exc}. "
-            f"Available: {jtags(geometry.feature().tags())}"
-        )
-    return ok(removed=feature_tag,
-              remaining=jtags(geometry.feature().tags()))
-
-
-def geometry_set_feature_selection_core(model, feature_tag: str,
-                                        selection,
-                                        selection_group: Optional[str] = None,
-                                        component_name: Optional[str] = None,
-                                        geometry_name: Optional[str] = None) -> dict:
-    """Set the entity selection of a geometry feature."""
-    geometry, error = _with_geometry(model, geometry_name, component_name)
-    if error:
-        return error
-    try:
-        feature = geometry.feature(feature_tag)
-    except Exception:
-        return fail(
-            f"Geometry feature not found: {feature_tag}. "
-            f"Available: {jtags(geometry.feature().tags())}"
-        )
-
-    try:
-        if selection_group:
-            handle = feature.selection(selection_group)
-        else:
-            handle = feature.selection()
-        if selection == "all":
-            handle.all()
-            applied = "all"
-        elif isinstance(selection, str):
-            handle.named(selection)
-            applied = f"named:{selection}"
-        else:
-            entities = [int(x) for x in selection]
-            handle.set(entities)
-            applied = entities
-    except Exception as exc:
-        return fail(
-            f"Failed to set selection on '{feature_tag}': {exc}. "
-            "Chamfer and Fillet take a 'point' group; unions and differences may "
-            "need 'input'/'input2'."
-        )
-
-    return ok(feature=feature_tag,
-              selection_group=selection_group or "default",
-              selection=applied)
 
 
 # ---------------------------------------------------------------------------
@@ -512,13 +428,11 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=READ)
     def geometry_list(model_name: Optional[str] = None) -> dict:
-        """List the geometry sequences in a model.
+        """
+
+        List the geometry sequences in a model.
 
         Args:
-            model_name: Model name (default: current model)
-
-        Returns:
-            Geometry sequence names.
         """
         model, error = require_model(model_name)
         if error:
@@ -532,19 +446,14 @@ def register(mcp: FastMCP) -> None:
         component_name: Optional[str] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Create a geometry sequence in a component.
+        """
+
+        Create a geometry sequence in a component.
 
         A component must exist first — ``model_create_component`` creates one
         together with its geometry, so this tool is for adding a second sequence.
 
         Args:
-            geometry_name: Sequence tag (auto-generated when omitted)
-            space_dimension: 1=1D, 2=2D, 3=3D
-            component_name: Component tag (default: first component)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created geometry tag.
         """
         model, error = require_model(model_name)
         if error:
@@ -566,7 +475,9 @@ def register(mcp: FastMCP) -> None:
         feature_name: Optional[str] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Create any geometry feature and set its properties.
+        """
+
+        Create any geometry feature and set its properties.
 
         One tool for all 135 geometry types on this install. ``catalog_layer
         ("geometry")`` lists them; ``catalog_properties("geometry", TYPE)`` lists
@@ -586,9 +497,6 @@ def register(mcp: FastMCP) -> None:
             height: Cylinder and Cone height
             properties: Raw ``{property: value}``, applied after the shorthand
                 arguments and overriding them
-
-        Returns:
-            Created feature; rejected properties are reported, not swallowed.
         """
         model, error = require_model(model_name)
         if error:
@@ -612,17 +520,12 @@ def register(mcp: FastMCP) -> None:
         feature_name: Optional[str] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Union geometry objects.
+        """
+
+        Union geometry objects.
 
         Args:
             input_objects: Object tags to unite, e.g. ['blk1', 'cyl1']
-            geometry_name: Geometry tag (default: first geometry)
-            component_name: Component tag (default: first component)
-            feature_name: Feature tag (auto-generated when omitted)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created union.
         """
         model, error = require_model(model_name)
         if error:
@@ -662,18 +565,13 @@ def register(mcp: FastMCP) -> None:
         feature_name: Optional[str] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Subtract objects from another (Difference).
+        """
+
+        Subtract objects from another (Difference).
 
         Args:
             input_object: Object to subtract from, e.g. 'blk1'
             objects_to_subtract: Objects to remove, e.g. ['cyl1']
-            geometry_name: Geometry tag (default: first geometry)
-            component_name: Component tag (default: first component)
-            feature_name: Feature tag (auto-generated when omitted)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created difference.
         """
         model, error = require_model(model_name)
         if error:
@@ -712,20 +610,15 @@ def register(mcp: FastMCP) -> None:
         feature_name: Optional[str] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Import a CAD file (STEP, IGES, STL, NASTRAN, ...).
+        """
+
+        Import a CAD file (STEP, IGES, STL, NASTRAN, ...).
 
         COMSOL picks the reader from the file extension, so no import-type
         argument is needed.
 
         Args:
             file_path: Path to the CAD file
-            geometry_name: Geometry tag (default: first geometry)
-            component_name: Component tag (default: first component)
-            feature_name: Feature tag (auto-generated when omitted)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created import feature.
         """
         model, error = require_model(model_name)
         if error:
@@ -740,48 +633,21 @@ def register(mcp: FastMCP) -> None:
         component_name: Optional[str] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Run the geometry sequence to generate the actual geometry.
+        """
+
+        Run the geometry sequence to generate the actual geometry.
 
         Must be called after adding or changing features, and before creating
         selections or physics: boundary and domain numbering only exists after a
         build.
 
         Args:
-            geometry_name: Geometry tag (default: first geometry)
-            component_name: Component tag (default: first component)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Build status with domain and boundary counts.
         """
         model, error = require_model(model_name)
         if error:
             return error
         return geometry_build_core(model, geometry_name=geometry_name,
                                    component_name=component_name)
-
-    @mcp.tool(annotations=READ)
-    def geometry_list_features(
-        geometry_name: Optional[str] = None,
-        component_name: Optional[str] = None,
-        model_name: Optional[str] = None,
-    ) -> dict:
-        """List the features of a geometry sequence.
-
-        Args:
-            geometry_name: Geometry tag (default: first geometry)
-            component_name: Component tag (default: first component)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Features with tag, type, label and active state.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        return geometry_list_features_core(
-            model, geometry_name=geometry_name, component_name=component_name
-        )
 
     @mcp.tool(annotations=WRITE)
     def geometry_selection_create_box(
@@ -798,7 +664,9 @@ def register(mcp: FastMCP) -> None:
         component_name: Optional[str] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Create a named Box selection from a bounding box.
+        """
+
+        Create a named Box selection from a bounding box.
 
         A named selection is the stable way to address entities: boundary numbers
         change at every build, a selection tag does not. In 2D use
@@ -810,12 +678,6 @@ def register(mcp: FastMCP) -> None:
             z_min, z_max: Optional z bounds for 3D
             entity_dimension: Entity dimension to select (default 1)
             condition: "intersects" or "inside"
-            geometry_name: Geometry tag (default: first geometry)
-            component_name: Component tag (default: first component)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created selection with the entity numbers it matched.
         """
         model, error = require_model(model_name)
         if error:
@@ -840,7 +702,9 @@ def register(mcp: FastMCP) -> None:
         component_name: Optional[str] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Create the four side selections of a rectangular domain.
+        """
+
+        Create the four side selections of a rectangular domain.
 
         Produces ``<prefix>_left``, ``<prefix>_right``, ``<prefix>_bottom`` and
         ``<prefix>_top``, which is what inlet/outlet/wall conditions on a
@@ -851,12 +715,6 @@ def register(mcp: FastMCP) -> None:
             prefix: Tag prefix (default "side")
             tolerance: Band thickness (default "1e-9[m]")
             entity_dimension: Entity dimension to select (default 1)
-            geometry_name: Geometry tag (default: first geometry)
-            component_name: Component tag (default: first component)
-            model_name: Model name (default: current model)
-
-        Returns:
-            The four selections and any that failed.
         """
         model, error = require_model(model_name)
         if error:
@@ -867,82 +725,15 @@ def register(mcp: FastMCP) -> None:
             geometry_name=geometry_name, component_name=component_name,
         )
 
-    @mcp.tool(annotations=DESTROY)
-    def geometry_feature_delete(
-        feature_tag: str,
-        component_name: Optional[str] = None,
-        geometry_name: Optional[str] = None,
-        model_name: Optional[str] = None,
-    ) -> dict:
-        """Remove a geometry feature and let the sequence rebuild.
-
-        Use this to undo a mis-created feature — a Polygon with an empty vertex
-        table, a Chamfer with no points, a boolean with no operands — instead of
-        discarding the whole component. Such features break every later build.
-
-        Args:
-            feature_tag: Geometry feature tag, e.g. 'cha_anode' or 'pol1'
-            component_name: Component tag (default: first component)
-            geometry_name: Geometry tag (default: first geometry)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Removed tag and the remaining feature tags.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        return geometry_feature_delete_core(
-            model, feature_tag, component_name=component_name,
-            geometry_name=geometry_name,
-        )
-
-    @mcp.tool(annotations=WRITE_IDEMPOTENT)
-    def geometry_set_feature_selection(
-        feature_tag: str,
-        selection,
-        selection_group: Optional[str] = None,
-        component_name: Optional[str] = None,
-        geometry_name: Optional[str] = None,
-        model_name: Optional[str] = None,
-    ) -> dict:
-        """Set the entity selection of a geometry feature.
-
-        Needed for Chamfer, Fillet and Delete-Entities, whose point selection is a
-        selection rather than a property and therefore cannot be set through
-        ``geometry_add_feature(properties=...)``.
-
-        Typical use — round specific vertices:
-            ``geometry_set_feature_selection(feature_tag='fil1',
-            selection=[3, 9], selection_group='point')``
-
-        Args:
-            feature_tag: Geometry feature tag, e.g. 'fil1' or 'cha1'
-            selection: Entity numbers, 'all', or a named-selection tag
-            selection_group: 'point' / 'input' / 'input2'; omit for the default
-                selection group of the feature
-            component_name: Component tag (default: first component)
-            geometry_name: Geometry tag (default: first geometry)
-            model_name: Model name (default: current model)
-
-        Returns:
-            The applied selection.
-        """
-        model, error = require_model(model_name)
-        if error:
-            return error
-        return geometry_set_feature_selection_core(
-            model, feature_tag, selection, selection_group=selection_group,
-            component_name=component_name, geometry_name=geometry_name,
-        )
-
     @mcp.tool(annotations=READ)
     def geometry_boundary_info(
         geom_tag: Optional[str] = None,
         component_tag: Optional[str] = None,
         model_name: Optional[str] = None,
     ) -> dict:
-        """Spatial context for geometry boundary numbers.
+        """
+
+        Spatial context for geometry boundary numbers.
 
         Returns the bounding box, the measure of each boundary (length in 2D), the
         domains each boundary separates, and the domain count. Use it to decide
@@ -950,12 +741,6 @@ def register(mcp: FastMCP) -> None:
         the cathode roll, the two short edges are inlets — instead of guessing.
 
         Args:
-            geom_tag: Geometry tag (default: first geometry)
-            component_tag: Component tag (default: first component)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Bounding box, length unit, per-boundary measure and adjacent domains.
         """
         model, error = require_model(model_name)
         if error:
