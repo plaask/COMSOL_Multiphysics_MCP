@@ -58,10 +58,7 @@ def numerical_evaluate_core(model, numerical_tag: str,
         if unit:
             node.set("unit", unit)
         real = node.getReal()
-        values = (
-            [float(real[i]) for i in range(len(real))]
-            if hasattr(real, "__len__") else [float(real)]
-        )
+        values = _java_doubles(real)
     except Exception as exc:
         return fail(
             f"Evaluation failed: {exc}. A missing solution is the usual cause — "
@@ -75,6 +72,22 @@ def numerical_evaluate_core(model, numerical_tag: str,
             "Call study_solve first."
         )
     return result
+
+
+def _java_doubles(real) -> list:
+    """Convert a COMSOL double[] (or a scalar) to a list of floats.
+
+    JPype returns a Java array, which has no ``__len__`` and is not directly
+    ``float()``-able — the old ``hasattr(real, "__len__")`` check therefore sent
+    every array down the scalar path and raised "could not convert string to
+    float: <java array 'double[]'>". ``len()`` on a JPype array works, so the
+    conversion is driven by ``len`` and a per-element ``float``.
+    """
+    try:
+        count = len(real)
+    except TypeError:
+        return [float(real)]
+    return [float(real[i]) for i in range(count)]
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +154,7 @@ def inner_values_core(model, dataset: Optional[str] = None) -> dict:
     except Exception as exc:
         return fail(
             f"Failed to read inner values: {exc}. "
-            "Call result_datasets to see the available dataset tags."
+            f"Call result_list(\"datasets\") to see the available dataset tags."
         )
     return ok(
         dataset=dataset,
@@ -158,7 +171,7 @@ def outer_values_core(model, dataset: Optional[str] = None) -> dict:
     except Exception as exc:
         return fail(
             f"Failed to read outer values: {exc}. "
-            "Call result_datasets to see the available dataset tags."
+            f"Call result_list(\"datasets\") to see the available dataset tags."
         )
     return ok(
         dataset=dataset,
