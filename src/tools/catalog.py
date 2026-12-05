@@ -329,7 +329,7 @@ def discretization(interface_id: str) -> Optional[dict]:
     return None
 
 
-def catalog_info() -> dict:
+def coverage_summary() -> dict:
     """Coverage summary: what the offline catalog knows and where it came from."""
     meta = dict(_load("meta"))
     counts = dict(meta.get("counts") or {})
@@ -363,7 +363,7 @@ def register(mcp: FastMCP) -> None:
         Returns:
             Coverage summary plus the meaning of each modelling layer.
         """
-        return catalog_info()
+        return coverage_summary()
 
     @mcp.tool(annotations=READ)
     def catalog_search(query: str = "", kind: Optional[str] = None,

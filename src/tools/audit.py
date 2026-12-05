@@ -6,7 +6,8 @@ by tag (never by localized label), dumping every property, selection and
 nested sub-feature, with all access failures recorded explicitly.
 
 Core logic lives in module-level functions so it can be tested/reused without
-an MCP round trip. The CLI script comsol_audit.py wraps audit_model().
+an MCP round trip. The module-level core is `walk_model`; the `audit_model`
+tool wraps it.
 """
 
 import json
@@ -38,7 +39,7 @@ AUDIT_SECTIONS = (
 # Core audit
 # ---------------------------------------------------------------------------
 
-def audit_model(model, sections: Optional[list] = None) -> dict:
+def walk_model(model, sections: Optional[list] = None) -> dict:
     """Exhaustively audit a loaded mph model object.
 
     Returns a dict with the full model tree plus audit_stats. Every access
@@ -680,7 +681,7 @@ def register(mcp: FastMCP) -> None:
             return error
 
         try:
-            data = audit_model(model, sections=sections)
+            data = walk_model(model, sections=sections)
             outdir = Path(output_dir) if output_dir else None
             if outdir is None:
                 base = model.file()

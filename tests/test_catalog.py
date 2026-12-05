@@ -8,7 +8,7 @@ from src.tools import catalog
 # --- coverage and provenance -------------------------------------------------
 
 def test_info_counts():
-    info = catalog.catalog_info()
+    info = catalog.coverage_summary()
     counts = info["counts"]
     assert counts["interfaces"] >= 250       # 291 on a full COMSOL 6.3 install
     assert counts["plugin_features"] >= 10000   # 14211 on COMSOL 6.3
@@ -17,7 +17,7 @@ def test_info_counts():
 
 def test_info_reports_the_verified_overlay():
     """The registry contributes interfaces the static extraction does not have."""
-    counts = catalog.catalog_info()["counts"]
+    counts = catalog.coverage_summary()["counts"]
     assert counts["verified_registry_interfaces"] >= 20
     assert counts["verified_registry_features"] >= 600
 

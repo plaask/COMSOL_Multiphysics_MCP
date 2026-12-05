@@ -213,3 +213,58 @@ def test_documentation_only_names_existing_tools(document):
 def _registered_tool_names():
     mcp = FakeMCP()
     return register_all(mcp).keys()
+
+
+# --- helpers must not be shadowed by the tools that wrap them --------------
+
+def test_tool_bodies_do_not_shadow_module_helpers(registered):
+    """A nested tool whose name matches a module-level function hides it.
+
+    `catalog_info` was both a module helper and a nested tool, so the tool called
+    itself and blew the recursion limit. The helper is now `coverage_summary`,
+    and this test fails if the pattern comes back.
+    """
+    import ast
+    import pathlib
+
+    offenders = []
+    for path in sorted(pathlib.Path("src/tools").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        module_functions = {
+            node.name for node in tree.body if isinstance(node, ast.FunctionDef)
+        }
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            for inner in node.body:
+                if not isinstance(inner, ast.FunctionDef):
+                    continue
+                if inner.name in module_functions:
+                    offenders.append(f"{path.name}: {inner.name}")
+
+    assert not offenders, (
+        "these nested tools shadow a module-level function of the same name, so "
+        f"calling one recurses into itself: {offenders}"
+    )
+
+
+def test_no_tool_recurses_into_itself(registered):
+    """No tool may hit the recursion limit on a bare call.
+
+    Tools that need a model return a model-not-found error, which is fine; what
+    must not happen is RecursionError from a name collision. The `docs_*` tools
+    are skipped because importing them pulls in the embedding model.
+    """
+    tools, _ = registered
+    recursion = []
+    for name, function in tools.items():
+        if name.startswith("docs_"):
+            continue
+        try:
+            function()
+        except RecursionError:
+            recursion.append(name)
+        except Exception:
+            # missing arguments or no model: expected without a live session
+            continue
+    assert not recursion, f"tools recurse into themselves: {recursion}"
