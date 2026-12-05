@@ -1,1889 +1,1443 @@
-"""Physics tools for COMSOL MCP Server."""
+"""Physics: Component ▸ Physics, Multiphysics and the Physics Builder.
 
-from typing import Optional, Sequence
+One layer holds everything that describes the equations, because in the Model
+Builder it is one branch. A topic — electrostatics, heat transfer, acoustics, a
+PDE form, a battery interface — is a value of ``physics_type``, not a tool name:
+``physics_add(physics_type="HeatTransfer")`` replaces nine near-identical
+``physics_add_*`` wrappers, and ``physics_add_interface`` covers the interfaces
+whose feature trees were verified against a live session.
+
+Boundary and domain conditions are created through one tool,
+``physics_boundary_create``, because every COMSOL condition is the same three
+calls: create a feature of a type, select entities, set properties. The eight
+former boundary tools differed only in which property names they hardcoded
+(``q0``, ``T0``, ``h``, ``U0``, ``p0``) and in whether they reported rejected
+properties; here those names are just entries in ``properties``, and rejections
+are always reported.
+"""
+
+from __future__ import annotations
+
+from typing import Optional, Sequence, Union
+
 from mcp.server.fastmcp import FastMCP
 
-from .session import session_manager
+from ._annotations import DESTROY, READ, WRITE, WRITE_IDEMPOTENT
+from ._common import (
+    apply_entity_selection,
+    apply_properties,
+    apply_selection,
+    dump_node,
+    fail,
+    find_feature,
+    find_physics,
+    jtags,
+    ok,
+    readback,
+    require_model,
+    resolve_component,
+    resolve_feature_path,
+    resolve_geometry,
+    set_properties,
+    unique_tag,
+    walk_features,
+)
+from . import physics_registry
+from .physicsbuilder import (
+    generate_mphphb,
+    physicsbuilder_status as _builder_status,
+    register_mphphb,
+)
 
-_tag_counter = {}
-
-# COMSOL client API has no loadLibraryMaterial(), so material nodes created as
-# "Common" come up empty. These built-in `def`-group properties let common
-# physics interfaces (heat transfer etc.) resolve k / rho / Cp / sigma.
-_BUILTIN_MATERIALS = {
-    "copper": {"thermalconductivity": "400[W/(m*K)]", "density": "8960[kg/m^3]", "heatcapacity": "385[J/(kg*K)]", "electricconductivity": "5.998e7[S/m]", "youngsmodulus": "110e9[Pa]", "poissonsratio": "0.35", "relpermittivity": "1", "relpermeability": "1"},
-    "aluminum": {"thermalconductivity": "237[W/(m*K)]", "density": "2700[kg/m^3]", "heatcapacity": "900[J/(kg*K)]", "electricconductivity": "3.774e7[S/m]", "youngsmodulus": "70e9[Pa]", "poissonsratio": "0.33", "relpermittivity": "1", "relpermeability": "1"},
-    "steel": {"thermalconductivity": "44.5[W/(m*K)]", "density": "7850[kg/m^3]", "heatcapacity": "475[J/(kg*K)]", "electricconductivity": "4.032e6[S/m]", "youngsmodulus": "205e9[Pa]", "poissonsratio": "0.28"},
-    "steel aisi 4340": {"thermalconductivity": "44.5[W/(m*K)]", "density": "7850[kg/m^3]", "heatcapacity": "475[J/(kg*K)]", "electricconductivity": "4.032e6[S/m]", "youngsmodulus": "205e9[Pa]", "poissonsratio": "0.28"},
-    "structural steel": {"thermalconductivity": "44.5[W/(m*K)]", "density": "7850[kg/m^3]", "heatcapacity": "475[J/(kg*K)]", "electricconductivity": "4.032e6[S/m]", "youngsmodulus": "200e9[Pa]", "poissonsratio": "0.30"},
-    "iron": {"thermalconductivity": "76.2[W/(m*K)]", "density": "7870[kg/m^3]", "heatcapacity": "440[J/(kg*K)]", "electricconductivity": "1.12e7[S/m]", "youngsmodulus": "200e9[Pa]", "poissonsratio": "0.29"},
-    "titanium": {"thermalconductivity": "21.9[W/(m*K)]", "density": "4500[kg/m^3]", "heatcapacity": "520[J/(kg*K)]", "electricconductivity": "2.38e6[S/m]", "youngsmodulus": "116e9[Pa]", "poissonsratio": "0.32"},
-    "brass": {"thermalconductivity": "120[W/(m*K)]", "density": "8500[kg/m^3]", "heatcapacity": "380[J/(kg*K)]", "electricconductivity": "1.5e7[S/m]", "youngsmodulus": "100e9[Pa]", "poissonsratio": "0.34"},
-    "silicon": {"thermalconductivity": "130[W/(m*K)]", "density": "2329[kg/m^3]", "heatcapacity": "700[J/(kg*K)]", "electricconductivity": "1e-12[S/m]", "youngsmodulus": "170e9[Pa]", "poissonsratio": "0.28", "relpermittivity": "11.7"},
-    "glass": {"thermalconductivity": "1.4[W/(m*K)]", "density": "2500[kg/m^3]", "heatcapacity": "840[J/(kg*K)]", "youngsmodulus": "70e9[Pa]", "poissonsratio": "0.22"},
-    "water": {"thermalconductivity": "0.6[W/(m*K)]", "density": "1000[kg/m^3]", "heatcapacity": "4180[J/(kg*K)]", "dynamicviscosity": "1e-3[Pa*s]", "electricconductivity": "5.5e-6[S/m]", "relpermittivity": "80"},
-    "air": {"thermalconductivity": "0.026[W/(m*K)]", "density": "1.225[kg/m^3]", "heatcapacity": "1005[J/(kg*K)]", "dynamicviscosity": "1.8e-5[Pa*s]", "relpermittivity": "1"},
-}
-
-
-def _apply_material_properties(mat_node, material_name):
-    """Populate a COMSOL material node with built-in property values."""
-    props = _BUILTIN_MATERIALS.get((material_name or "").strip().lower())
-    if not props:
-        return {}
-    applied = {}
-    for key, value in props.items():
-        try:
-            mat_node.propertyGroup("def").set(key, value)
-            applied[key] = value
-        except Exception:
-            pass
-    return applied
-
-
-def _get_component_java(java_model, component_name=None):
-    """Return an explicit component or the model's first component by tag."""
-    if component_name:
-        return java_model.component(component_name)
-    components = java_model.component()
-    if components.size() == 0:
-        raise ValueError("No components defined in the model.")
-    return java_model.component(str(components.tags()[0]))
+# What every interface needs to know about its geometry. COMSOL 6.x requires the
+# geometry tag at create time; without it the interface is created at space
+# dimension 0D and fails to initialise. This is the single most common cause of
+# "physics_add silently produced an unusable interface".
+GEOMETRY_TAG_REQUIRED = (
+    "COMSOL 6.x requires the geometry tag when creating a physics interface; "
+    "without it the interface is created at 0D and never initialises."
+)
 
 
-def _find_physics_java(jm, physics_name):
-    """Look up a physics node by label or tag across all components."""
-    context = _find_physics_context(jm, physics_name)
-    return context[1] if context else None
+# ---------------------------------------------------------------------------
+# Interface management
+# ---------------------------------------------------------------------------
+
+def physics_list_core(model) -> dict:
+    """List physics interfaces and multiphysics couplings."""
+    try:
+        physics = model.physics()
+        multiphysics = model.multiphysics()
+    except Exception as exc:
+        return fail(f"Failed to list physics: {exc}")
+    return ok(
+        physics=physics,
+        multiphysics=multiphysics,
+        physics_count=len(physics),
+        multiphysics_count=len(multiphysics),
+    )
 
 
-def _find_physics_context(jm, physics_name):
-    """Look up the component and physics node by label or tag."""
-    for component_tag in jm.component().tags():
-        comp = jm.component(str(component_tag))
-        for physics_tag in comp.physics().tags():
-            p = comp.physics(str(physics_tag))
-            if p.label() == physics_name or p.tag() == physics_name:
-                return comp, p
-    return None
+def _geometry_dimension(component, geometry_name: Optional[str] = None) -> int:
+    """Space dimension of a component's geometry."""
+    geometry_tag = resolve_geometry(component, geometry_name)
+    return int(component.geom(geometry_tag).getSDim())
 
 
-def _make_tag(prefix="bc"):
-    """Generate a unique tag using a monotonic counter."""
-    _tag_counter[prefix] = _tag_counter.get(prefix, 0) + 1
-    return f"{prefix}_{_tag_counter[prefix]}"
+def physics_add_core(model, physics_type: str,
+                     physics_tag: Optional[str] = None,
+                     domain_selection: Optional[Sequence[int]] = None,
+                     component_name: Optional[str] = None,
+                     geometry_name: Optional[str] = None,
+                     dependent_variables: Optional[Sequence[str]] = None,
+                     equation_properties: Optional[dict] = None) -> dict:
+    """Create a physics interface of any type."""
+    try:
+        component = resolve_component(model.java, component_name)
+        geometry_tag = resolve_geometry(component, geometry_name)
+    except ValueError as exc:
+        return fail(str(exc))
 
+    tag = physics_tag or unique_tag(component.physics(), physics_type[:4].lower())
 
-def _set_feature_properties(feature, properties):
-    """Set feature properties and return any failures without hiding them."""
-    failures = {}
-    for prop_name, prop_value in properties.items():
-        try:
-            feature.set(prop_name, prop_value)
-        except Exception as e:
-            failures[prop_name] = str(e)
-    return failures
+    # PDE interfaces take the dependent variables in the create call; everything
+    # else takes the geometry tag. Distinguishing them here is what lets one tool
+    # cover the three former physics_add_*_form_pde wrappers.
+    is_pde = "formpde" in physics_type.lower()
+    try:
+        if is_pde:
+            variables = list(dependent_variables) if dependent_variables else ["u"]
+            physics = component.physics().create(tag, physics_type, variables)
+        else:
+            physics = component.physics().create(tag, physics_type, geometry_tag)
+    except Exception as exc:
+        return fail(
+            f"Failed to add physics '{physics_type}' as '{tag}': {exc}. "
+            f"{GEOMETRY_TAG_REQUIRED if not is_pde else ''} "
+            'Call catalog_search to confirm the type name exists on this install '
+            "and check its license."
+        )
 
-
-def _set_domain_selection(physics_java, domain_selection):
-    """Apply an optional explicit domain selection to a physics interface."""
     if domain_selection:
-        physics_java.selection().set([int(d) for d in domain_selection])
-
-
-def _get_geometry_tag(component, geometry_name=None):
-    """Resolve an explicit geometry tag or the component's first geometry."""
-    if geometry_name:
-        return geometry_name
-    geometries = component.geom()
-    if geometries.size() == 0:
-        raise ValueError("No geometry found in component.")
-    return str(geometries.tags()[0])
-
-
-def _get_boundary_dimension(component, boundary_dimension=None):
-    """Resolve a boundary dimension from input or the first component geometry."""
-    if boundary_dimension is not None:
-        return int(boundary_dimension)
-    geometries = component.geom()
-    if geometries.size() == 0:
-        raise ValueError("No geometry found in component.")
-    geom_tag = str(geometries.tags()[0])
-    return int(component.geom(geom_tag).getSDim()) - 1
-
-
-def _create_boundary_features(
-    physics_java,
-    physics_name,
-    boundary_conditions,
-    boundary_dimension,
-):
-    """Create a batch of boundary features from a common configuration format."""
-    created = []
-    failed = []
-
-    for index, condition in enumerate(boundary_conditions):
-        condition_type = condition.get("type") or condition.get("boundary_condition")
-        boundaries = condition.get("boundaries") or condition.get("boundary_selection")
-        selection_name = condition.get("selection_name")
-        properties = condition.get("properties") or {}
-
-        if not condition_type:
-            failed.append({"index": index, "error": "Missing boundary condition type."})
-            continue
-        if not boundaries and not selection_name:
-            failed.append({
-                "index": index,
-                "type": condition_type,
-                "error": "Missing boundary selection or selection name.",
-            })
-            continue
-
-        tag = condition.get("tag") or _make_tag(condition_type.lower())
-        dimension = condition.get("dimension", boundary_dimension)
         try:
-            feature = physics_java.create(tag, condition_type, int(dimension))
-            if selection_name:
-                feature.selection().named(selection_name)
-            else:
-                feature.selection().set([int(b) for b in boundaries])
-            property_failures = _set_feature_properties(feature, properties)
-            label = condition.get("label")
-            if label:
-                feature.label(label)
-            elif selection_name:
-                feature.label(f'{condition_type} (Selection {selection_name})')
-            else:
-                feature.label(f'{condition_type} (Boundaries {list(boundaries)})')
+            physics.selection().set([int(d) for d in domain_selection])
+        except Exception as exc:
+            return fail(
+                f"Interface '{tag}' was created but its domain selection was "
+                f"rejected: {exc}. Set it with physics_set_interface_selection."
+            )
 
-            result = {
-                "tag": tag,
-                "type": condition_type,
-                "dimension": int(dimension),
-                "properties": properties,
-            }
-            if selection_name:
-                result["selection_name"] = selection_name
-            else:
-                result["boundaries"] = list(boundaries)
-            if property_failures:
-                result["property_errors"] = property_failures
-                failed.append(result)
-            else:
-                created.append(result)
-        except Exception as e:
-            failed.append({
-                "index": index,
-                "tag": tag,
-                "type": condition_type,
-                "dimension": int(dimension),
-                "error": str(e),
-            })
-            if selection_name:
-                failed[-1]["selection_name"] = selection_name
-            elif boundaries:
-                failed[-1]["boundaries"] = list(boundaries)
-
-    return {
-        "success": not failed,
-        "physics": physics_name,
-        "configured_boundaries": created,
-        "failed_boundaries": failed,
-        "configured_count": len(created),
-        "failed_count": len(failed),
+    payload = {
+        "name": str(physics.label()),
+        "type": physics_type,
+        "tag": tag,
+        "component": str(component.tag()),
+        "geometry": geometry_tag,
+        "domain_selection": (
+            list(domain_selection) if domain_selection else "all"
+        ),
     }
 
-
-PHYSICS_INTERFACES = {
-    "AC/DC": {
-        "electrostatic": "Electrostatics (es)",
-        "electric_currents": "Electric Currents (ec)",
-        "magnetic_fields": "Magnetic Fields (mf)",
-        "electromagnetic_waves": "Electromagnetic Waves (emw)",
-    },
-    "Structural": {
-        "solid_mechanics": "Solid Mechanics (solid)",
-        "shell": "Shell (shell)",
-        "beam": "Beam (beam)",
-        "membrane": "Membrane (memb)",
-    },
-    "Heat Transfer": {
-        "heat_transfer": "Heat Transfer in Solids (ht)",
-        "conjugate_ht": "Conjugate Heat Transfer (cht)",
-        "radiation": "Radiation (rad)",
-    },
-    "Fluid Flow": {
-        "laminar_flow": "Laminar Flow (spf)",
-        "turbulent_flow": "Turbulent Flow (spf)",
-        "creeping_flow": "Creeping Flow (brinkman)",
-    },
-    "Acoustics": {
-        "pressure_acoustics": "Pressure Acoustics (acpr)",
-        "thermoacoustics": "Thermoacoustics (ta)",
-    },
-    "Mathematics": {
-        "coefficient_form_pde": "Coefficient Form PDE (c)",
-        "general_form_pde": "General Form PDE (g)",
-        "weak_form_pde": "Weak Form PDE (w)",
-    },
-    "Chemical": {
-        "transport_diluted": "Transport of Diluted Species (tds)",
-        "reaction_engineering": "Reaction Engineering (re)",
-    },
-    "Optics": {
-        "ray_optics": "Geometrical Optics (gop)",
-        "wave_optics": "Wave Optics (ewfd)",
-    },
-    "Multiphysics": {
-        "thermal_stress": "Thermal Stress (ts)",
-        "fluid_structure": "Fluid-Structure Interaction (fsi)",
-        "electromechanical": "Electromechanical Forces",
-        "joule_heating": "Joule Heating (jh)",
-    },
-}
-
-ACOUSTIC_BOUNDARY_CONDITIONS = {
-    "SoundHard": {
-        "description": "Sound hard wall; no user property is normally required.",
-        "properties": [],
-    },
-    "SoundSoft": {
-        "description": "Sound soft boundary with zero acoustic pressure.",
-        "properties": [],
-    },
-    "Pressure": {
-        "description": "Prescribed acoustic pressure.",
-        "properties": ["p0"],
-    },
-    "Impedance": {
-        "description": "Specific acoustic impedance boundary.",
-        "properties": ["Zn"],
-    },
-    "NormalAcceleration": {
-        "description": "Prescribed normal acceleration source.",
-        "properties": ["nacc"],
-    },
-    "NormalVelocity": {
-        "description": "Prescribed normal velocity source.",
-        "properties": ["nvel"],
-    },
-    "PlaneWaveRadiation": {
-        "description": "Nonreflecting plane-wave radiation boundary.",
-        "properties": [],
-    },
-    "SphericalWaveRadiation": {
-        "description": "Nonreflecting spherical-wave radiation boundary.",
-        "properties": [],
-    },
-}
-
-PDE_BOUNDARY_CONDITIONS = {
-    "DirichletBoundary": {
-        "description": "Prescribed dependent-variable value.",
-        "properties": ["r"],
-    },
-    "FluxBoundary": {
-        "description": "Prescribed generalized inward flux/source.",
-        "properties": ["g", "q"],
-    },
-    "ZeroFluxBoundary": {
-        "description": "Zero inward flux boundary condition.",
-        "properties": [],
-    },
-    "WeakContribution": {
-        "description": "Weak contribution on selected boundaries.",
-        "properties": ["weak"],
-    },
-    "PeriodicCondition": {
-        "description": "Periodic boundary condition.",
-        "properties": [],
-    },
-}
-
-PDE_BOUNDARY_ALIASES = {
-    "dirichlet": "DirichletBoundary",
-    "flux": "FluxBoundary",
-    "neumann": "FluxBoundary",
-    "zero_flux": "ZeroFluxBoundary",
-    "no_flux": "ZeroFluxBoundary",
-    "wall": "ZeroFluxBoundary",
-    "weak": "WeakContribution",
-    "periodic": "PeriodicCondition",
-}
-
-
-def register_physics_tools(mcp: FastMCP) -> None:
-    """Register physics tools with the MCP server."""
-    
-    @mcp.tool()
-    def physics_list(model_name: Optional[str] = None) -> dict:
-        """
-        List all physics interfaces defined in a model.
-        
-        Args:
-            model_name: Model name (default: current model)
-        
-        Returns:
-            List of physics interface names
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
-        try:
-            physics = model.physics()
-            multiphysics = model.multiphysics()
-            
-            return {
-                "success": True,
-                "physics": physics,
-                "multiphysics": multiphysics,
-                "physics_count": len(physics),
-                "multiphysics_count": len(multiphysics),
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to list physics: {str(e)}"}
-    
-    @mcp.tool()
-    def physics_get_available() -> dict:
-        """
-        Get a list of available physics interfaces organized by category.
-        
-        Returns:
-            Dictionary of physics categories and their interfaces
-        """
-        return {
-            "success": True,
-            "interfaces": PHYSICS_INTERFACES,
-            "note": "Interface identifiers (in parentheses) are used when adding physics.",
-        }
-
-    @mcp.tool()
-    def physics_get_acoustic_boundary_conditions() -> dict:
-        """
-        Get common Pressure Acoustics boundary feature types and properties.
-
-        Returns:
-            Acoustic boundary condition reference
-        """
-        return {
-            "success": True,
-            "boundary_conditions": ACOUSTIC_BOUNDARY_CONDITIONS,
-            "note": (
-                "Feature types and properties can vary by acoustic interface and "
-                "COMSOL version. Custom feature types remain available through "
-                "physics_configure_acoustic_boundary."
-            ),
-        }
-
-    @mcp.tool()
-    def physics_get_pde_boundary_conditions() -> dict:
-        """
-        Get common PDE boundary feature types and properties.
-
-        Returns:
-            PDE boundary condition reference
-        """
-        return {
-            "success": True,
-            "boundary_conditions": PDE_BOUNDARY_CONDITIONS,
-            "aliases": PDE_BOUNDARY_ALIASES,
-            "note": (
-                "PDE property values can be scalars, vectors, or matrices depending "
-                "on the number of dependent variables. Custom feature types remain "
-                "available through physics_configure_pde_boundary."
-            ),
-        }
-    
-    @mcp.tool()
-    def physics_add(
-        physics_type: str,
-        component_name: Optional[str] = None,
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Add a physics interface to the model.
-
-        Common physics types:
-        - "Electrostatics" or "es": Electrostatic field analysis
-        - "ElectricCurrents" or "ec": Electric current conduction
-        - "SolidMechanics" or "solid": Structural stress analysis
-        - "HeatTransfer" or "ht": Heat transfer in solids
-        - "LaminarFlow" or "spf": Fluid dynamics
-
-        Args:
-            physics_type: Type identifier (e.g., "Electrostatics", "es")
-            component_name: Component to add physics to (default: first component)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created physics interface info
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-
-        try:
-            jm = model.java
-
-            if component_name:
-                comp = jm.component(component_name)
+    if is_pde:
+        variables = list(dependent_variables) if dependent_variables else ["u"]
+        payload["dependent_variables"] = variables
+        property_failures = {}
+        if equation_properties:
+            equation_tags = jtags(physics.feature().tags())
+            if equation_tags:
+                property_failures = set_properties(
+                    physics.feature(equation_tags[0]), equation_properties
+                )
             else:
-                comp = _get_component_java(jm)
-
-            if comp is None:
-                return {"success": False, "error": f"Component not found: {component_name}"}
-
-            tag = physics_type.replace(" ", "_").lower()
-            # COMSOL 6.x needs the geometry tag here: without it the interface
-            # is created at space dimension 0D and fails to initialize.
-            physics_java = comp.physics().create(
-                tag, physics_type, _get_geometry_tag(comp)
-            )
-
-            return {
-                "success": True,
-                "physics": {
-                    "name": physics_java.label() if hasattr(physics_java, 'label') else physics_type,
-                    "type": physics_type,
-                    "tag": tag,
-                    "component": comp.tag(),
+                property_failures = {
+                    "_": "no equation feature was created for this interface"
                 }
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to add physics: {str(e)}"}
-    
-    @mcp.tool()
-    def physics_add_electrostatics(
-        domain_selection: Optional[str] = None,
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Add Electrostatics physics interface for electric field analysis.
+        payload["equation_properties"] = equation_properties or {}
+        result = ok(physics=payload)
+        if property_failures:
+            result["success"] = False
+            result["property_errors"] = property_failures
+        return result
 
-        Args:
-            domain_selection: Selection name for domains (default: all domains)
-            model_name: Model name (default: current model)
+    defaults = {}
+    try:
+        for feature_tag in jtags(physics.feature().tags()):
+            try:
+                defaults[feature_tag] = str(physics.feature(feature_tag).getType())
+            except Exception:
+                defaults[feature_tag] = None
+    except Exception:
+        pass
+    payload["default_features"] = defaults
+    return ok(physics=payload)
 
-        Returns:
-            Created physics info
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
 
+def physics_remove_core(model, physics_name: str) -> dict:
+    """Remove a physics interface."""
+    context, available = find_physics(model.java, physics_name)
+    if context is None:
+        return fail(
+            f"Physics interface not found: {physics_name}. Available: {available}"
+        )
+    component, physics = context
+    try:
+        component.physics().remove(str(physics.tag()))
+    except Exception as exc:
+        return fail(f"Failed to remove physics '{physics_name}': {exc}")
+    return ok(removed=physics_name, remaining=jtags(component.physics().tags()))
+
+
+def physics_list_features_core(model, physics_name: str,
+                               include_details: bool = False,
+                               recursive: bool = True) -> dict:
+    """List the features of a physics interface, with selections and state."""
+    java = model.java
+    found = None
+    for component_tag in jtags(java.component().tags()):
+        component = java.component(component_tag)
+        for physics_tag in jtags(component.physics().tags()):
+            node = component.physics(physics_tag)
+            if str(node.label()) == physics_name or physics_tag == physics_name:
+                found = (component_tag, physics_tag, node)
+                break
+        if found:
+            break
+    if found is None:
+        available = [
+            str(java.component(ct).physics(pt).label())
+            for ct in jtags(java.component().tags())
+            for pt in jtags(java.component(ct).physics().tags())
+        ]
+        return fail(
+            f"Physics interface not found: {physics_name}. Available: {available}"
+        )
+
+    component_tag, physics_tag, physics = found
+    errors: list = []
+
+    def describe(feature, prefix: str) -> dict:
+        data = dump_node(feature, "feature")
+        if include_details:
+            data.pop("props", None)
+            props, failures = _detailed_props(feature)
+            if props:
+                data["props"] = props
+            if failures:
+                data["prop_read_failures"] = failures
+        else:
+            data.pop("props", None)
+        path = f"{prefix}/{feature.tag()}"
+        nested = []
         try:
-            jm = model.java
-            comp = _get_component_java(jm)
-            physics_java = comp.physics().create(
-                "es", "Electrostatics", _get_geometry_tag(comp)
-            )
+            for sub_tag in jtags(feature.feature().tags()):
+                nested.append(describe(feature.feature(sub_tag), path))
+        except Exception:
+            pass
+        if nested:
+            data["features"] = nested
+        return data
 
-            if domain_selection:
+    prop_nodes = []
+    try:
+        for prop_tag in jtags(physics.prop().tags()):
+            prop_node = physics.prop(prop_tag)
+            entry = {"tag": str(prop_node.tag()), "label": str(prop_node.label())}
+            try:
+                entry["type"] = str(prop_node.getType())
+            except Exception:
+                pass
+            if include_details:
+                props, _ = _detailed_props(prop_node)
+                if props:
+                    entry["props"] = props
+            prop_nodes.append(entry)
+    except Exception:
+        prop_nodes = []
+
+    features = [
+        describe(physics.feature(tag), f"{component_tag}/physics/{physics_tag}")
+        for tag in jtags(physics.feature().tags())
+    ]
+    for feature in features:
+        feature["name"] = feature.get("label")
+
+    if not recursive:
+        for feature in features:
+            feature.pop("features", None)
+
+    result = ok(
+        component=component_tag,
+        tag=physics_tag,
+        physics=str(physics.label()),
+        features=features,
+        prop_nodes=prop_nodes,
+        count=len(features),
+    )
+    if errors:
+        result["read_errors"] = errors
+    return result
+
+
+def _detailed_props(java) -> tuple[dict, list]:
+    """Read a node's properties, truncating oversized values."""
+    from ._common import jprops
+    return jprops(java)
+
+
+# ---------------------------------------------------------------------------
+# Features
+# ---------------------------------------------------------------------------
+
+def feature_info_core(model, physics_name: str, feature_path: str) -> dict:
+    """Read one feature at any nesting depth."""
+    context, available = find_physics(model.java, physics_name)
+    if context is None:
+        return fail(
+            f"Physics interface not found: {physics_name}. Available: {available}"
+        )
+    _, physics = context
+    node, _, _, error = resolve_feature_path(physics, feature_path)
+    if error:
+        return error
+    data = dump_node(node, "feature")
+    errors: list = []
+    nested = walk_features(node, errors)
+    if nested:
+        data["features"] = nested
+    data["path"] = f"{physics_name}/{feature_path}"
+    result = ok(feature=data)
+    if errors:
+        result["read_errors"] = errors
+    return result
+
+
+def feature_create_core(model, physics_name: str, feature_type: str,
+                        tag: Optional[str] = None,
+                        parent: Optional[str] = None,
+                        dim: Optional[int] = None,
+                        selection=None,
+                        selection_all: bool = False,
+                        properties: Optional[dict] = None,
+                        label: Optional[str] = None,
+                        physics_type_hint: Optional[str] = None,
+                        entity_selection: Optional[dict] = None) -> dict:
+    """Create a physics feature, optionally nested, with selection and properties."""
+    context, available = find_physics(model.java, physics_name)
+    if context is None:
+        return fail(
+            f"Physics interface not found: {physics_name}. Available: {available}"
+        )
+    component, physics = context
+
+    # Registry-driven singleton reuse: several interfaces ship one instance of a
+    # feature and COMSOL refuses a second one.
+    if physics_type_hint and physics_registry.is_singleton(physics_type_hint,
+                                                           feature_type):
+        owner = find_feature(physics, parent) if parent else physics
+        if owner is not None:
+            for candidate in jtags(owner.feature().tags()):
+                existing = owner.feature(candidate)
                 try:
-                    physics_java.selection().set(domain_selection)
+                    if str(existing.getType()) == feature_type:
+                        failures = (
+                            set_properties(existing, properties)
+                            if properties else {}
+                        )
+                        result = ok(feature={
+                            "tag": str(existing.tag()),
+                            "type": feature_type,
+                            "reused_default_instance": True,
+                            "parent_feature": parent,
+                            "properties": properties or {},
+                        })
+                        if failures:
+                            result["success"] = False
+                            result["property_errors"] = failures
+                        result["note"] = (
+                            f"'{feature_type}' is a singleton; the existing default "
+                            "instance was reused because COMSOL does not allow a "
+                            "second one."
+                        )
+                        return result
                 except Exception:
-                    pass
+                    continue
 
-            return {
-                "success": True,
-                "physics": {
-                    "name": physics_java.label() if hasattr(physics_java, 'label') else "Electrostatics",
-                    "type": "Electrostatics",
-                    "tag": "es",
-                    "domain_selection": domain_selection,
-                }
+    # Resolve the nesting owner.
+    holder, listing = physics, physics.feature()
+    if parent:
+        holder, _, _, error = resolve_feature_path(physics, parent)
+        if error:
+            return error
+        listing = holder.feature()
+
+    # Resolve the dimension: catalog-derived candidates, or an explicit override.
+    if dim is not None:
+        dimensions = [int(dim)]
+    else:
+        try:
+            geometry_tag = resolve_geometry(component)
+            space_dim = int(component.geom(geometry_tag).getSDim())
+            base_dim = space_dim - 1
+        except Exception:
+            space_dim, base_dim = 3, 2
+        dimensions = physics_registry.candidate_dimensions(
+            physics_type_hint, feature_type,
+            base_dim=base_dim, space_dim=space_dim,
+        )
+        if parent is not None:
+            try:
+                parent_dim = int(holder.selection().dim())
+                dimensions = [parent_dim] + [d for d in dimensions
+                                             if d != parent_dim]
+            except Exception:
+                pass
+
+    tag = tag or unique_tag(listing, feature_type[:3].lower())
+    created = None
+    used_dim = None
+    errors = []
+    for candidate_dim in dimensions:
+        try:
+            if parent is not None:
+                created = holder.create(tag, feature_type, int(candidate_dim))
+            else:
+                created = physics.create(tag, feature_type, int(candidate_dim))
+            used_dim = candidate_dim
+            break
+        except Exception as exc:
+            errors.append(f"dim {candidate_dim}: {str(exc).splitlines()[0][:110]}")
+
+    if created is None and parent is None and dim is None:
+        try:
+            created = physics.create(tag, feature_type)
+            used_dim = "global"
+        except Exception as exc:
+            errors.append(f"global: {str(exc).splitlines()[0][:110]}")
+
+    if created is None:
+        schema = physics_registry.feature_schema(physics_type_hint, feature_type)
+        hint = ""
+        if schema:
+            hint = (f"Catalog says '{feature_type}' is a "
+                    f"{schema.get('domainlevels') or '?'} feature "
+                    f"(singleton={schema.get('singleton')}). Call "
+                    f"catalog_features('{physics_type_hint}') for its full entry.")
+        else:
+            hint = (f"'{feature_type}' is not listed as a feature of "
+                    f"'{physics_type_hint}'. Call catalog_features on the "
+                    "interface to see the valid feature ids.")
+        return fail(
+            f"Could not create '{feature_type}'. Tried dimensions "
+            f"{dimensions}. Errors: {'; '.join(errors)}",
+            hint=hint,
+        )
+
+    if entity_selection:
+        mode, value = apply_entity_selection(created, **entity_selection)
+        selection_report = {"selection_mode": mode, "selection": value}
+    elif selection_all:
+        created.selection().all()
+        selection_report = {"selection_mode": "all", "selection": "all"}
+    elif selection is not None:
+        applied = apply_selection(created, selection)
+        if "selection_error" in applied:
+            selection_report = {"selection_error": applied["selection_error"]}
+        else:
+            selection_report = {"selection_mode": "explicit",
+                                "selection": applied["selection"]}
+    else:
+        selection_report = {}
+
+    failures = set_properties(created, properties) if properties else {}
+    if label:
+        created.label(label)
+
+    try:
+        type_readback = str(created.getType())
+    except Exception:
+        type_readback = None
+
+    feature = {
+        "tag": tag,
+        "type": feature_type,
+        "dimension": used_dim,
+        "parent_feature": parent,
+        "properties": properties or {},
+        "type_readback": type_readback,
+        **selection_report,
+    }
+    result = ok(feature=feature)
+    if failures:
+        result["success"] = False
+        result["property_errors"] = failures
+        result["hint"] = (
+            "Some properties were rejected. Call physics_feature_properties to "
+            "list the valid names for this feature."
+        )
+    return result
+
+
+def feature_set_core(model, physics_name: str, feature_path: str,
+                     properties: dict) -> dict:
+    """Set properties on an existing physics feature."""
+    context, available = find_physics(model.java, physics_name)
+    if context is None:
+        return fail(
+            f"Physics interface not found: {physics_name}. Available: {available}"
+        )
+    _, physics = context
+    node, _, _, error = resolve_feature_path(physics, feature_path)
+    if error:
+        return error
+
+    report = apply_properties(node, properties)
+    report["success"] = not report["failed"]
+    report["path"] = f"{physics_name}/{feature_path}"
+    if report["failed"]:
+        report["property_errors"] = report["failed"]
+    values = readback(node, report["applied"])
+    if values:
+        report["readback"] = values
+    return report
+
+
+def feature_toggle_core(model, physics_name: str, feature_path: str,
+                        enabled: bool) -> dict:
+    """Enable or disable a physics feature."""
+    context, available = find_physics(model.java, physics_name)
+    if context is None:
+        return fail(
+            f"Physics interface not found: {physics_name}. Available: {available}"
+        )
+    _, physics = context
+    node, _, _, error = resolve_feature_path(physics, feature_path)
+    if error:
+        return error
+    try:
+        node.active(bool(enabled))
+        return ok(path=f"{physics_name}/{feature_path}",
+                  active=bool(node.isActive()))
+    except Exception as exc:
+        return fail(f"Failed to toggle '{feature_path}': {exc}")
+
+
+def feature_delete_core(model, physics_name: str, feature_path: str) -> dict:
+    """Delete a physics feature."""
+    context, available = find_physics(model.java, physics_name)
+    if context is None:
+        return fail(
+            f"Physics interface not found: {physics_name}. Available: {available}"
+        )
+    _, physics = context
+
+    parts = [part.strip() for part in feature_path.split("/") if part.strip()]
+    if not parts:
+        return fail("Empty feature path.")
+    if len(parts) == 1:
+        listing = physics.feature()
+    else:
+        holder, _, _, error = resolve_feature_path(physics, "/".join(parts[:-1]))
+        if error:
+            return error
+        listing = holder.feature()
+    try:
+        listing.remove(parts[-1])
+    except Exception as exc:
+        return fail(
+            f"Failed to remove '{feature_path}': {exc}. "
+            f"Available here: {jtags(listing.tags())}"
+        )
+    return ok(removed=f"{physics_name}/{feature_path}")
+
+
+def feature_properties_core(model, physics_name: str, feature_tag: str,
+                            parent_tag: Optional[str] = None) -> dict:
+    """List the property names COMSOL accepts for a feature."""
+    context, available = find_physics(model.java, physics_name)
+    if context is None:
+        return fail(
+            f"Physics interface not found: {physics_name}. Available: {available}"
+        )
+    _, physics = context
+
+    owner = physics
+    if parent_tag:
+        owner = find_feature(physics, parent_tag)
+        if owner is None:
+            return fail(
+                f"Parent feature not found: {parent_tag}. "
+                f"Available: {jtags(physics.feature().tags())}"
+            )
+    target = find_feature(owner, feature_tag)
+    if target is None:
+        return fail(
+            f"Feature not found: {feature_tag}. "
+            f"Available: {jtags(owner.feature().tags())}"
+        )
+    try:
+        names = [str(name) for name in target.properties()]
+    except Exception as exc:
+        return fail(f"Failed to list properties: {exc}")
+
+    try:
+        feature_type = str(target.getType())
+    except Exception:
+        feature_type = None
+    return ok(feature=feature_tag, type=feature_type,
+              properties=sorted(names), count=len(names))
+
+
+def set_feature_selection_core(model, physics_name: str, feature_path: str,
+                               selection) -> dict:
+    """Change the geometric selection of an existing physics feature."""
+    context, available = find_physics(model.java, physics_name)
+    if context is None:
+        return fail(
+            f"Physics interface not found: {physics_name}. Available: {available}"
+        )
+    _, physics = context
+    node, _, _, error = resolve_feature_path(physics, feature_path)
+    if error:
+        return error
+
+    applied = apply_selection(node, selection)
+    if "selection_error" in applied:
+        return fail(
+            f"Failed to set the selection of '{feature_path}': "
+            f"{applied['selection_error']}. Check the entity numbers against "
+            "geometry_boundary_info."
+        )
+    data = dump_node(node, "feature", with_selection=True)
+    return ok(path=f"{physics_name}/{feature_path}", applied=applied,
+              selection=data.get("selection"))
+
+
+def set_interface_selection_core(model, physics_name: str, selection) -> dict:
+    """Set the domain selection of a physics interface itself."""
+    context, available = find_physics(model.java, physics_name)
+    if context is None:
+        return fail(
+            f"Physics interface not found: {physics_name}. Available: {available}"
+        )
+    _, physics = context
+    applied = apply_selection(physics, selection)
+    if "selection_error" in applied:
+        return fail(
+            f"Failed to set the interface selection of '{physics_name}': "
+            f"{applied['selection_error']}"
+        )
+    data = dump_node(physics, "feature", with_selection=True)
+    return ok(physics=physics_name, applied=applied,
+              selection=data.get("selection"))
+
+
+# ---------------------------------------------------------------------------
+# Interface-level property groups
+# ---------------------------------------------------------------------------
+
+def interface_properties_core(model, physics_name: str,
+                              property_group: str) -> dict:
+    """Read an interface-level property group."""
+    context, available = find_physics(model.java, physics_name)
+    if context is None:
+        return fail(
+            f"Physics interface not found: {physics_name}. Available: {available}"
+        )
+    _, physics = context
+    try:
+        group = physics.prop(property_group)
+        names = [str(name) for name in group.properties()]
+    except Exception as exc:
+        return fail(
+            f"Failed to read property group '{property_group}' on "
+            f"'{physics_name}': {exc}. "
+            f"Available groups: {jtags(physics.prop().tags())}"
+        )
+
+    skipped = ("minput_", "showPhysics", "StudyStep", "pairContrib", "constraint",
+               "item.")
+    values = {}
+    for name in names:
+        if name.startswith(skipped):
+            continue
+        try:
+            values[name] = str(group.getString(name))
+        except Exception:
+            values[name] = None
+    return ok(physics=physics_name, property_group=property_group,
+              properties=values, count=len(values))
+
+
+def interface_set_core(model, physics_name: str, property_group: str,
+                       properties: dict) -> dict:
+    """Write an interface-level property group and read it back."""
+    context, available = find_physics(model.java, physics_name)
+    if context is None:
+        return fail(
+            f"Physics interface not found: {physics_name}. Available: {available}"
+        )
+    _, physics = context
+    try:
+        group = physics.prop(property_group)
+    except Exception as exc:
+        return fail(
+            f"Failed to access property group '{property_group}' on "
+            f"'{physics_name}': {exc}. "
+            f"Available groups: {jtags(physics.prop().tags())}"
+        )
+
+    failures = set_properties(group, properties)
+    updated = {}
+    for name in properties:
+        try:
+            updated[name] = str(group.getString(name))
+        except Exception:
+            updated[name] = None
+
+    result = ok(physics=physics_name, property_group=property_group,
+                requested=properties, updated_values=updated)
+    if failures:
+        result["success"] = False
+        result["property_errors"] = failures
+        result["hint"] = (
+            "Call physics_interface_properties to list the valid property names "
+            "for this group."
+        )
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Boundary conditions
+# ---------------------------------------------------------------------------
+
+def boundary_create_core(model, physics_name: str, conditions,
+                         dimension: Optional[int] = None) -> dict:
+    """Create boundary/domain conditions from one item or a list of items.
+
+    Each item accepts: type (required), boundaries, domains, edges, points,
+    selection_name, properties, dimension, tag, label.
+    """
+    context, available = find_physics(model.java, physics_name)
+    if context is None:
+        return fail(
+            f"Physics interface not found: {physics_name}. Available: {available}"
+        )
+    component, physics = context
+
+    items = [conditions] if isinstance(conditions, dict) else list(conditions)
+    if not items:
+        return fail("No conditions were given.")
+
+    default_dim = dimension
+    if default_dim is None:
+        try:
+            geometry_tag = resolve_geometry(component)
+            default_dim = int(component.geom(geometry_tag).getSDim()) - 1
+        except Exception:
+            default_dim = 2
+
+    created, failed = [], []
+    for index, item in enumerate(items):
+        condition_type = item.get("type") or item.get("boundary_condition")
+        if not condition_type:
+            failed.append({"index": index, "error": "missing 'type'"})
+            continue
+
+        boundaries = item.get("boundaries") or item.get("boundary_selection")
+        domains = item.get("domains")
+        edges = item.get("edges")
+        points = item.get("points")
+        selection_name = item.get("selection_name")
+        if not any((boundaries, domains, edges, points, selection_name)):
+            failed.append({
+                "index": index, "type": condition_type,
+                "error": "no selection: give boundaries/domains/edges/points or "
+                         "selection_name",
+            })
+            continue
+
+        item_dim = item.get("dimension", default_dim)
+        tag = item.get("tag") or unique_tag(physics.feature(),
+                                            condition_type[:3].lower())
+        try:
+            feature = physics.create(tag, condition_type, int(item_dim))
+        except Exception as exc:
+            failed.append({
+                "index": index, "type": condition_type, "tag": tag,
+                "dimension": int(item_dim),
+                "error": str(exc).splitlines()[0][:160],
+            })
+            continue
+
+        try:
+            if selection_name:
+                feature.selection().named(selection_name)
+            elif domains:
+                feature.selection().set([int(d) for d in domains])
+            elif boundaries:
+                feature.selection().set([int(b) for b in boundaries])
+            elif edges:
+                feature.selection().set([int(e) for e in edges])
+            elif points:
+                feature.selection().set([int(p) for p in points])
+        except Exception as exc:
+            failed.append({
+                "index": index, "type": condition_type, "tag": tag,
+                "error": f"selection rejected: {exc}",
+            })
+            continue
+
+        property_failures = set_properties(feature, item.get("properties") or {})
+        if item.get("label"):
+            feature.label(item["label"])
+        elif selection_name:
+            feature.label(f"{condition_type} (Selection {selection_name})")
+        elif boundaries:
+            feature.label(f"{condition_type} (Boundaries {list(boundaries)})")
+
+        entry = {
+            "tag": tag,
+            "type": condition_type,
+            "dimension": int(item_dim),
+            "properties": item.get("properties") or {},
+        }
+        if selection_name:
+            entry["selection_name"] = selection_name
+        else:
+            entry["entities"] = {
+                key: list(value) for key, value in (
+                    ("boundaries", boundaries), ("domains", domains),
+                    ("edges", edges), ("points", points),
+                ) if value
             }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to add Electrostatics: {str(e)}"}
-    
-    @mcp.tool()
-    def physics_add_solid_mechanics(
-        domain_selection: Optional[str] = None,
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Add Solid Mechanics physics for structural analysis.
+        if property_failures:
+            entry["property_errors"] = property_failures
+            failed.append(entry)
+        else:
+            created.append(entry)
+
+    result = {
+        "physics": physics_name,
+        "created": created,
+        "created_count": len(created),
+        "failed_count": len(failed),
+    }
+    if failed:
+        result["success"] = False
+        result["failed"] = failed
+        result["error"] = (
+            f"{len(failed)} of {len(items)} condition(s) were not created or had "
+            "properties rejected; see 'failed'."
+        )
+    else:
+        result["success"] = True
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Multiphysics couplings
+# ---------------------------------------------------------------------------
+
+def coupling_add_core(model, coupling_type: str,
+                      physics_list: Sequence[str]) -> dict:
+    """Create a multiphysics coupling."""
+    java = model.java
+    context = None
+    for name in physics_list:
+        context, _ = find_physics(java, name)
+        if context:
+            break
+    if context:
+        component = context[0]
+    else:
+        try:
+            component = resolve_component(java)
+        except ValueError as exc:
+            return fail(str(exc))
+
+    try:
+        geometry_tag = resolve_geometry(component)
+        coupling = java.multiphysics().create(
+            unique_tag(java.multiphysics(), "mp"), coupling_type, geometry_tag
+        )
+    except Exception as exc:
+        return fail(
+            f"Failed to add coupling '{coupling_type}': {exc}. The type id must "
+            "be a COMSOL coupling id, not a display name; call catalog_search "
+            "with kind='coupling' for the valid ids on this install."
+        )
+    return ok(coupling={
+        "name": str(coupling.label()),
+        "tag": str(coupling.tag()),
+        "type": coupling_type,
+        "physics": list(physics_list),
+    })
+
+
+# ---------------------------------------------------------------------------
+# Registration
+# ---------------------------------------------------------------------------
+
+def register(mcp: FastMCP) -> None:
+    """Register the physics_* tools."""
+
+    @mcp.tool(annotations=READ)
+    def physics_list(model_name: Optional[str] = None) -> dict:
+        """List physics interfaces and multiphysics couplings.
 
         Args:
-            domain_selection: Selection name for domains (default: all domains)
             model_name: Model name (default: current model)
 
         Returns:
-            Created physics info
+            Interface and coupling names.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return physics_list_core(model)
 
-        try:
-            jm = model.java
-            comp = _get_component_java(jm)
-            physics_java = comp.physics().create(
-                "solid", "SolidMechanics", _get_geometry_tag(comp)
-            )
-
-            if domain_selection:
-                try:
-                    physics_java.selection().set(domain_selection)
-                except Exception:
-                    pass
-
-            return {
-                "success": True,
-                "physics": {
-                    "name": physics_java.label() if hasattr(physics_java, 'label') else "Solid Mechanics",
-                    "type": "SolidMechanics",
-                    "tag": "solid",
-                    "domain_selection": domain_selection,
-                }
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to add Solid Mechanics: {str(e)}"}
-    
-    @mcp.tool()
-    def physics_add_heat_transfer(
-        domain_selection: Optional[str] = None,
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Add Heat Transfer physics for thermal analysis.
-
-        Args:
-            domain_selection: Selection name for domains (default: all domains)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created physics info
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-
-        try:
-            jm = model.java
-            comp = _get_component_java(jm)
-            physics_java = comp.physics().create(
-                "ht", "HeatTransfer", _get_geometry_tag(comp)
-            )
-
-            if domain_selection:
-                try:
-                    physics_java.selection().set(domain_selection)
-                except Exception:
-                    pass
-
-            return {
-                "success": True,
-                "physics": {
-                    "name": physics_java.label() if hasattr(physics_java, 'label') else "Heat Transfer",
-                    "type": "HeatTransfer",
-                    "tag": "ht",
-                    "domain_selection": domain_selection,
-                }
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to add Heat Transfer: {str(e)}"}
-    
-    @mcp.tool()
-    def physics_add_laminar_flow(
-        domain_selection: Optional[str] = None,
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Add Laminar Flow physics for fluid dynamics.
-
-        Args:
-            domain_selection: Selection name for domains (default: all domains)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created physics info
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-
-        try:
-            jm = model.java
-            comp = _get_component_java(jm)
-            physics_java = comp.physics().create(
-                "spf", "LaminarFlow", _get_geometry_tag(comp)
-            )
-
-            if domain_selection:
-                try:
-                    physics_java.selection().set(domain_selection)
-                except Exception:
-                    pass
-
-            return {
-                "success": True,
-                "physics": {
-                    "name": physics_java.label() if hasattr(physics_java, 'label') else "Laminar Flow",
-                    "type": "LaminarFlow",
-                    "tag": "spf",
-                    "domain_selection": domain_selection,
-                }
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to add Laminar Flow: {str(e)}"}
-
-    @mcp.tool()
-    def physics_add_pressure_acoustics(
-        domain_selection: Optional[Sequence[int]] = None,
-        component_name: Optional[str] = None,
-        geometry_name: Optional[str] = None,
-        physics_tag: str = "acpr",
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Add Pressure Acoustics physics for frequency-domain acoustic analysis.
-
-        Args:
-            domain_selection: Domain numbers (default: all domains)
-            component_name: Component to add physics to (default: first component)
-            geometry_name: Geometry sequence tag (default: first geometry)
-            physics_tag: Physics interface tag (default: "acpr")
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created physics info
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-
-        try:
-            jm = model.java
-            comp = _get_component_java(jm, component_name)
-            geom_tag = _get_geometry_tag(comp, geometry_name)
-            physics_java = comp.physics().create(
-                physics_tag,
-                "PressureAcoustics",
-                geom_tag,
-            )
-            _set_domain_selection(physics_java, domain_selection)
-
-            return {
-                "success": True,
-                "physics": {
-                    "name": (
-                        physics_java.label()
-                        if hasattr(physics_java, 'label')
-                        else "Pressure Acoustics"
-                    ),
-                    "type": "PressureAcoustics",
-                    "tag": physics_tag,
-                    "component": comp.tag(),
-                    "geometry": geom_tag,
-                    "domain_selection": (
-                        list(domain_selection) if domain_selection else "all"
-                    ),
-                }
-            }
-        except Exception as e:
-            return {
-                "success": False,
-                "error": f"Failed to add Pressure Acoustics: {str(e)}"
-            }
-
-    @mcp.tool()
-    def physics_add_acoustics(
+    @mcp.tool(annotations=WRITE)
+    def physics_add(
         physics_type: str,
         physics_tag: Optional[str] = None,
         domain_selection: Optional[Sequence[int]] = None,
         component_name: Optional[str] = None,
         geometry_name: Optional[str] = None,
-        model_name: Optional[str] = None
+        dependent_variables: Optional[Sequence[str]] = None,
+        equation_properties: Optional[dict] = None,
+        model_name: Optional[str] = None,
     ) -> dict:
-        """
-        Add a geometry-based Acoustics Module physics interface.
+        """Add a physics interface of any type.
 
-        Use the exact COMSOL physics type for the installed version. Confirmed
-        COMSOL 6.3 examples include PressureAcoustics and
-        ThermoacousticsSinglePhysics. This tool also supports other acoustic
-        interface types without maintaining a hard-coded allowlist.
+        Covers every interface on this install, including the battery, fuel-cell,
+        corrosion and electrodeposition interfaces whose feature trees are known
+        to ``catalog_features``. Call ``catalog_search`` first when the exact type
+        string or its license is uncertain.
 
         Args:
-            physics_type: Exact COMSOL acoustic physics type
-            physics_tag: Physics interface tag (default: generated from type)
-            domain_selection: Domain numbers (default: all domains)
-            component_name: Component to add physics to (default: first component)
-            geometry_name: Geometry sequence tag (default: first geometry)
+            physics_type: COMSOL interface type, e.g. "Electrostatics",
+                "HeatTransfer", "LaminarFlow", "CoefficientFormPDE",
+                "LithiumIonBatteryMPH"
+            physics_tag: Interface tag (auto-generated when omitted; pass one to
+                make later references stable)
+            domain_selection: Domain numbers the interface applies to
+            component_name: Component tag (default: first component)
+            geometry_name: Geometry tag (default: first geometry)
+            dependent_variables: PDE interfaces only — dependent variable names
+            equation_properties: PDE interfaces only — properties set on the
+                equation feature, e.g. {"c": "1", "a": "0", "f": "1"}
             model_name: Model name (default: current model)
 
         Returns:
-            Created physics info
+            Created interface, its defaults and any rejected equation properties.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-
-        tag = physics_tag or physics_type.replace(" ", "_").lower()
-
-        try:
-            jm = model.java
-            comp = _get_component_java(jm, component_name)
-            geom_tag = _get_geometry_tag(comp, geometry_name)
-            physics_java = comp.physics().create(tag, physics_type, geom_tag)
-            _set_domain_selection(physics_java, domain_selection)
-
-            return {
-                "success": True,
-                "physics": {
-                    "name": (
-                        physics_java.label()
-                        if hasattr(physics_java, 'label')
-                        else physics_type
-                    ),
-                    "type": physics_type,
-                    "tag": tag,
-                    "component": comp.tag(),
-                    "geometry": geom_tag,
-                    "domain_selection": (
-                        list(domain_selection) if domain_selection else "all"
-                    ),
-                },
-                "note": (
-                    "The physics type is passed directly to the COMSOL Java API; "
-                    "availability depends on installed products and licenses."
-                ),
-            }
-        except Exception as e:
-            return {
-                "success": False,
-                "error": f"Failed to add acoustic physics '{physics_type}': {str(e)}"
-            }
-
-    def _add_pde_interface(
-        physics_type,
-        default_tag,
-        equation_feature,
-        dependent_variables,
-        equation_properties,
-        domain_selection,
-        component_name,
-        physics_tag,
-        model_name,
-    ):
-        """Create and optionally configure a PDE interface."""
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-
-        variables = list(dependent_variables) if dependent_variables else ["u"]
-        tag = physics_tag or default_tag
-
-        try:
-            jm = model.java
-            comp = _get_component_java(jm, component_name)
-            physics_java = comp.physics().create(tag, physics_type, variables)
-            _set_domain_selection(physics_java, domain_selection)
-
-            property_failures = {}
-            if equation_properties:
-                equation = physics_java.feature(equation_feature)
-                property_failures = _set_feature_properties(
-                    equation,
-                    equation_properties,
-                )
-
-            result = {
-                "success": not property_failures,
-                "physics": {
-                    "name": (
-                        physics_java.label()
-                        if hasattr(physics_java, 'label')
-                        else physics_type
-                    ),
-                    "type": physics_type,
-                    "tag": tag,
-                    "component": comp.tag(),
-                    "dependent_variables": variables,
-                    "domain_selection": (
-                        list(domain_selection) if domain_selection else "all"
-                    ),
-                    "equation_properties": equation_properties or {},
-                }
-            }
-            if property_failures:
-                result["error"] = "One or more PDE equation properties were rejected."
-                result["property_errors"] = property_failures
-            return result
-        except Exception as e:
-            return {
-                "success": False,
-                "error": f"Failed to add {physics_type}: {str(e)}"
-            }
-
-    @mcp.tool()
-    def physics_add_coefficient_form_pde(
-        dependent_variables: Sequence[str] = ("u",),
-        equation_properties: Optional[dict] = None,
-        domain_selection: Optional[Sequence[int]] = None,
-        component_name: Optional[str] = None,
-        physics_tag: str = "c",
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Add a Coefficient Form PDE interface.
-
-        Common equation properties include c, a, f, da, ea, al, be, and
-        ga. Values can be scalar, vector, or matrix expressions.
-        Rejected properties are returned explicitly.
-        """
-        return _add_pde_interface(
-            "CoefficientFormPDE",
-            "c",
-            "cfeq1",
-            dependent_variables,
-            equation_properties,
-            domain_selection,
-            component_name,
-            physics_tag,
-            model_name,
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return physics_add_core(
+            model, physics_type, physics_tag=physics_tag,
+            domain_selection=domain_selection, component_name=component_name,
+            geometry_name=geometry_name, dependent_variables=dependent_variables,
+            equation_properties=equation_properties,
         )
 
-    @mcp.tool()
-    def physics_add_general_form_pde(
-        dependent_variables: Sequence[str] = ("u",),
-        equation_properties: Optional[dict] = None,
-        domain_selection: Optional[Sequence[int]] = None,
-        component_name: Optional[str] = None,
-        physics_tag: str = "g",
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Add a General Form PDE interface.
-
-        Common equation properties include Ga, f, da, and ea. Values can be
-        scalar, vector, or matrix expressions. Rejected properties are returned
-        explicitly.
-        """
-        return _add_pde_interface(
-            "GeneralFormPDE",
-            "g",
-            "gfeq1",
-            dependent_variables,
-            equation_properties,
-            domain_selection,
-            component_name,
-            physics_tag,
-            model_name,
-        )
-
-    @mcp.tool()
-    def physics_add_weak_form_pde(
-        dependent_variables: Sequence[str] = ("u",),
-        equation_properties: Optional[dict] = None,
-        domain_selection: Optional[Sequence[int]] = None,
-        component_name: Optional[str] = None,
-        physics_tag: str = "w",
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Add a Weak Form PDE interface.
-
-        Set the weak expression with equation_properties={"weak": "..."}.
-        Rejected properties are returned explicitly.
-        """
-        return _add_pde_interface(
-            "WeakFormPDE",
-            "w",
-            "wfeq1",
-            dependent_variables,
-            equation_properties,
-            domain_selection,
-            component_name,
-            physics_tag,
-            model_name,
-        )
-    
-    @mcp.tool()
-    def physics_configure_boundary(
-        physics_name: str,
-        boundary_condition: str,
-        boundary_selection: Sequence[int],
-        properties: Optional[dict] = None,
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Configure a boundary condition for a physics interface.
-
-        Common boundary conditions for Heat Transfer:
-        - "Temperature": Fixed temperature
-        - "HeatFlux": Heat flux boundary
-        - "ConvectiveHeatFlux": Convection cooling
-        - "ThermalInsulation": Thermal insulation (adiabatic)
-
-        Common for Solid Mechanics:
-        - "Fixed": Fixed constraint
-        - "Roller": Roller constraint
-        - "Symmetry": Symmetry plane
-        - "BoundaryLoad": Applied force/pressure
-
-        Common for Electrostatics:
-        - "Ground": Zero potential boundary
-        - "ElectricPotential": Specified voltage
-        - "SurfaceChargeDensity": Surface charge
-        - "ZeroCharge": Zero normal displacement field
-
-        Args:
-            physics_name: Name or label of the physics interface
-            boundary_condition: Type of boundary condition (e.g. "Temperature", "HeatFlux")
-            boundary_selection: Boundary/edge numbers to apply condition to
-            properties: Dictionary of property names and values (e.g. {"T0": "293.15[K]"})
-            model_name: Model name (default: current model)
-
-        Returns:
-            Created boundary condition info
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-
-        properties = properties or {}
-
-        try:
-            jm = model.java
-
-            physics_java = _find_physics_java(jm, physics_name)
-
-            if physics_java is None:
-                return {"success": False, "error": f"Physics interface not found: {physics_name}"}
-
-            tag = _make_tag(boundary_condition.lower())
-            bc = physics_java.create(tag, boundary_condition)
-            bc.selection().set([int(b) for b in boundary_selection])
-
-            if properties:
-                for prop_name, prop_value in properties.items():
-                    try:
-                        bc.set(prop_name, prop_value)
-                    except Exception:
-                        pass
-
-            bc.label(f'{boundary_condition} (Boundaries {list(boundary_selection)})')
-
-            return {
-                "success": True,
-                "boundary_condition": {
-                    "name": tag,
-                    "type": boundary_condition,
-                    "physics": physics_name,
-                    "selection": list(boundary_selection),
-                    "properties": properties,
-                }
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to configure boundary: {str(e)}"}
-
-    def _setup_specialized_boundaries(
-        physics_name,
-        boundary_conditions,
-        condition_reference,
-        boundary_dimension,
-        model_name,
-    ):
-        """Find a physics interface and create specialized boundary features."""
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-
-        try:
-            context = _find_physics_context(model.java, physics_name)
-            if context is None:
-                return {
-                    "success": False,
-                    "error": f"Physics interface not found: {physics_name}"
-                }
-            comp, physics_java = context
-            dimension = _get_boundary_dimension(comp, boundary_dimension)
-
-            result = _create_boundary_features(
-                physics_java,
-                physics_name,
-                boundary_conditions,
-                dimension,
-            )
-            custom_types = sorted({
-                condition_type
-                for condition in boundary_conditions
-                for condition_type in [
-                    condition.get("type") or condition.get("boundary_condition")
-                ]
-                if condition_type and condition_type not in condition_reference
-            })
-            if custom_types:
-                result["custom_condition_types"] = custom_types
-                result["note"] = (
-                    "Custom condition types were passed directly to the COMSOL "
-                    "Java API. Their availability depends on the selected physics "
-                    "interface, installed products, and COMSOL version."
-                )
-            return result
-        except Exception as e:
-            return {
-                "success": False,
-                "error": f"Failed to setup boundaries: {str(e)}"
-            }
-
-    @mcp.tool()
-    def physics_configure_acoustic_boundary(
-        physics_name: str,
-        boundary_condition: str,
-        boundary_selection: Optional[Sequence[int]] = None,
-        properties: Optional[dict] = None,
-        selection_name: Optional[str] = None,
-        boundary_dimension: Optional[int] = None,
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Configure one Pressure Acoustics boundary condition.
-
-        Common types are SoundHard, SoundSoft, Pressure, Impedance,
-        NormalAcceleration, NormalVelocity, PlaneWaveRadiation, and
-        SphericalWaveRadiation. Unknown types are passed through for other
-        acoustic interfaces and versions. Property-setting errors are returned
-        instead of being ignored.
-        """
-        return _setup_specialized_boundaries(
-            physics_name,
-            [{
-                "type": boundary_condition,
-                "boundaries": (
-                    list(boundary_selection) if boundary_selection else None
-                ),
-                "selection_name": selection_name,
-                "properties": properties or {},
-            }],
-            ACOUSTIC_BOUNDARY_CONDITIONS,
-            boundary_dimension,
-            model_name,
-        )
-
-    @mcp.tool()
-    def physics_setup_acoustic_boundaries(
-        physics_name: str,
-        boundary_conditions: Sequence[dict],
-        boundary_dimension: Optional[int] = None,
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Configure multiple acoustic boundary conditions in one call.
-
-        Each item accepts:
-        - type: COMSOL boundary feature type
-        - boundaries: List of boundary numbers
-        - selection_name: Optional named COMSOL selection instead of numbers
-        - properties: Optional COMSOL property dictionary
-        - dimension: Optional geometric entity dimension override
-        - tag: Optional explicit feature tag
-        - label: Optional display label
-
-        Example:
-            [
-                {"type": "SoundHard", "boundaries": [1, 2]},
-                {
-                    "type": "Impedance",
-                    "boundaries": [3],
-                    "properties": {"Zn": "rho0*c0"}
-                }
-            ]
-        """
-        return _setup_specialized_boundaries(
-            physics_name,
-            boundary_conditions,
-            ACOUSTIC_BOUNDARY_CONDITIONS,
-            boundary_dimension,
-            model_name,
-        )
-
-    @mcp.tool()
-    def physics_configure_pde_boundary(
-        physics_name: str,
-        boundary_condition: str,
-        boundary_selection: Optional[Sequence[int]] = None,
-        properties: Optional[dict] = None,
-        selection_name: Optional[str] = None,
-        boundary_dimension: Optional[int] = None,
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Configure one Coefficient, General, or Weak Form PDE boundary condition.
-
-        Common types are DirichletBoundary, FluxBoundary, ZeroFluxBoundary,
-        WeakContribution, and PeriodicCondition. Unknown types are passed
-        through for version-specific PDE features. Use selection_name to bind
-        the condition to a named geometric selection instead of entity numbers.
-        Property-setting errors are returned instead of being ignored.
-        """
-        condition_type = PDE_BOUNDARY_ALIASES.get(
-            boundary_condition.lower(),
-            boundary_condition,
-        )
-        return _setup_specialized_boundaries(
-            physics_name,
-            [{
-                "type": condition_type,
-                "boundaries": (
-                    list(boundary_selection) if boundary_selection else None
-                ),
-                "selection_name": selection_name,
-                "properties": properties or {},
-            }],
-            PDE_BOUNDARY_CONDITIONS,
-            boundary_dimension,
-            model_name,
-        )
-
-    @mcp.tool()
-    def physics_setup_pde_boundaries(
-        physics_name: str,
-        boundary_conditions: Sequence[dict],
-        boundary_dimension: Optional[int] = None,
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Configure multiple PDE boundary conditions in one call.
-
-        Each item accepts:
-        - type: COMSOL boundary feature type
-        - boundaries: List of boundary numbers
-        - selection_name: Optional named COMSOL selection instead of numbers
-        - properties: Optional scalar, vector, or matrix property dictionary
-        - dimension: Optional geometric entity dimension override
-        - tag: Optional explicit feature tag
-        - label: Optional display label
-        """
-        normalized_conditions = []
-        for condition in boundary_conditions:
-            normalized = dict(condition)
-            condition_type = (
-                normalized.get("type")
-                or normalized.get("boundary_condition")
-            )
-            if condition_type:
-                normalized["type"] = PDE_BOUNDARY_ALIASES.get(
-                    condition_type.lower(),
-                    condition_type,
-                )
-            normalized_conditions.append(normalized)
-
-        return _setup_specialized_boundaries(
-            physics_name,
-            normalized_conditions,
-            PDE_BOUNDARY_CONDITIONS,
-            boundary_dimension,
-            model_name,
-        )
-    
-    @mcp.tool()
-    def physics_set_material(
-        physics_name: str,
-        material_name: str,
-        domain_selection: Optional[Sequence[int]] = None,
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Assign a material to physics domains.
-
-        This tool tries to add the material from COMSOL's built-in library
-        if it's not already in the model.
-
-        Args:
-            physics_name: Name of the physics interface
-            material_name: Name of the material (e.g. "Silicon", "Steel AISI 4340", "Copper")
-            domain_selection: Domain numbers (default: all domains for this physics)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Assignment confirmation
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-
-        try:
-            jm = model.java
-            materials = model.materials()
-            tag = material_name.replace(" ", "_").replace("-", "_")
-
-            comp = _get_component_java(jm)
-            if material_name not in materials:
-                try:
-                    mat = comp.material().create(tag, "Common")
-                    mat.label(material_name)
-                except Exception as e:
-                    return {"success": False, "error": f"Could not create material node: {str(e)}"}
-
-            physics_java = _find_physics_java(jm, physics_name)
-
-            if physics_java is None:
-                return {"success": False, "error": f"Physics interface not found: {physics_name}"}
-
-            mat_node = comp.material(tag)
-            if domain_selection:
-                mat_node.selection().set([int(d) for d in domain_selection])
-
-            applied = _apply_material_properties(mat_node, material_name)
-
-            return {
-                "success": True,
-                "material": material_name,
-                "physics": physics_name,
-                "domain_selection": list(domain_selection) if domain_selection else "all",
-                "properties_applied": applied,
-                "message": f"Material '{material_name}' assigned to physics '{physics_name}'",
-                "warning": None if applied else "Material node has no physical properties. Set properties manually in COMSOL GUI.",
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to set material: {str(e)}"}
-    
-    @mcp.tool()
-    def multiphysics_add(
+    @mcp.tool(annotations=WRITE)
+    def physics_coupling_add(
         coupling_type: str,
         physics_list: Sequence[str],
-        model_name: Optional[str] = None
+        model_name: Optional[str] = None,
     ) -> dict:
-        """
-        Add a multiphysics coupling between physics interfaces.
-        
-        coupling_type is a COMSOL coupling id, not a display name. Ids
-        registered by the Multiphysics module include:
-        - "ThermalExpansion": Heat Transfer + Solid Mechanics (thermal stress)
-        - "ElectromagneticHeating": Electric Currents + Heat Transfer (Joule heating)
-        - "ElectromechanicalForces": Electrostatics + Solid Mechanics
-        - "PiezoelectricEffect": Electrostatics + Solid Mechanics
-        - "FluidStructureInteractionPair": Fluid Flow + Solid Mechanics
-        - "NonIsothermalFlow": Fluid Flow + Heat Transfer
-        Anything else raises "Unknown multiphysics coupling" from COMSOL.
-        
+        """Add a multiphysics coupling between interfaces.
+
+        ``coupling_type`` is a COMSOL coupling *id*, not a display name. Ids
+        registered by the Multiphysics module include ThermalExpansion,
+        ElectromagneticHeating, ElectromechanicalForces, PiezoelectricEffect,
+        FluidStructureInteractionPair and NonIsothermalFlow; anything else raises
+        "Unknown multiphysics coupling". ``catalog_search(kind='coupling')`` lists
+        the ids for this install.
+
         Args:
-            coupling_type: COMSOL multiphysics coupling id
-            physics_list: Names of the physics interfaces to couple. The first
-                entry selects the component the coupling is created in.
+            coupling_type: COMSOL coupling id
+            physics_list: Interfaces to couple; the first entry decides which
+                component the coupling is created in
             model_name: Model name (default: current model)
-        
+
         Returns:
-            Created coupling info
+            Created coupling.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
-        try:
-            jm = model.java
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return coupling_add_core(model, coupling_type, physics_list)
 
-            # A coupling belongs to the component that owns the coupled physics,
-            # and COMSOL 6.x wants that component's geometry tag here:
-            # multiphysics().create(String, String) does not exist.
-            context = _find_physics_context(jm, physics_list[0]) if physics_list else None
-            component = context[0] if context else _get_component_java(jm)
-            geom_tag = _get_geometry_tag(component)
+    @mcp.tool(annotations=DESTROY)
+    def physics_remove(
+        physics_name: str,
+        model_name: Optional[str] = None,
+    ) -> dict:
+        """Remove a physics interface.
 
-            coupling = jm.multiphysics().create(
-                _make_tag("mp"), coupling_type, geom_tag
-            )
-            
-            return {
-                "success": True,
-                "coupling": {
-                    "name": coupling.label() if hasattr(coupling, "label") else coupling_type,
-                    "tag": coupling.tag() if hasattr(coupling, "tag") else None,
-                    "type": coupling_type,
-                    "physics": list(physics_list),
-                }
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to add multiphysics: {str(e)}"}
-    
-    @mcp.tool()
+        Destructive to the in-memory model; save a version first.
+
+        Args:
+            physics_name: Interface tag or label
+            model_name: Model name (default: current model)
+
+        Returns:
+            Confirmation and the remaining interfaces.
+        """
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return physics_remove_core(model, physics_name)
+
+    @mcp.tool(annotations=READ)
     def physics_list_features(
         physics_name: str,
         model_name: Optional[str] = None,
         recursive: bool = True,
-        include_details: bool = False
+        include_details: bool = False,
     ) -> dict:
-        """
-        List all features (boundary conditions, domain settings) in a physics
-        interface, INCLUDING nested sub-features (e.g. electrochemical reactions
-        under an ElectrodeSurface) and each feature's selection (which geometric
-        entities it applies to) and enabled/disabled state.
+        """List a physics interface's features, including nested sub-features.
+
+        Returns every feature with its tag, label, COMSOL type, selection and
+        enabled state. This is what surfaces a disabled boundary condition — the
+        classic reason a condition "has no effect".
 
         Args:
-            physics_name: Name of the physics interface (label like '三次电流分布，Nernst-Planck' or tag like 'tcd')
+            physics_name: Interface tag ('tcd') or label ('三次电流分布，Nernst-Planck')
             model_name: Model name (default: current model)
-            recursive: Include nested sub-features recursively (default True)
-            include_details: Include full property values per feature (default False,
-                             large output — prefer model_audit for full dumps)
+            recursive: Include nested sub-features (default True)
+            include_details: Include every property value per feature (default
+                False — the output is large; use audit_model for a full dump)
 
         Returns:
-            List of physics features with tag, label, type, selection and sub-features
+            Features with selection and active state, plus interface prop groups.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return physics_list_features_core(
+            model, physics_name, include_details=include_details,
+            recursive=recursive,
+        )
 
-        from .audit import list_physics_features_deep
-        result = list_physics_features_deep(model, physics_name,
-                                            include_details=include_details)
-        if not result.get("success"):
-            return result
-
-        def flatten(feature):
-            # Backward-compatible 'name' field plus the richer fields
-            feature["name"] = feature.get("label")
-            if not recursive:
-                feature.pop("features", None)
-            for sub in feature.get("features", []):
-                flatten(sub)
-            return feature
-
-        result["features"] = [flatten(f) for f in result.get("features", [])]
-        return result
-    
-    @mcp.tool()
-    def physics_remove(
+    @mcp.tool(annotations=READ)
+    def physics_feature_info(
         physics_name: str,
-        model_name: Optional[str] = None
+        feature_path: str,
+        model_name: Optional[str] = None,
     ) -> dict:
-        """
-        Remove a physics interface from the model.
-        
-        Args:
-            physics_name: Name of the physics interface to remove
-            model_name: Model name (default: current model)
-        
-        Returns:
-            Removal confirmation
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
-        try:
-            physics_interfaces = model.physics()
-            if physics_name not in physics_interfaces:
-                return {"success": False, "error": f"Physics interface not found: {physics_name}"}
-            
-            physics_node = model / "physics" / physics_name
-            model.remove(physics_node)
-            
-            return {
-                "success": True,
-                "removed": physics_name,
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to remove physics: {str(e)}"}
-    
-    @mcp.tool()
-    def geometry_get_boundaries(
-        geometry_name: Optional[str] = None,
-        component_name: str = "comp1",
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Get all boundaries from a geometry with their properties.
+        """Read one physics feature at any nesting depth.
 
-        Use this to identify which boundary numbers correspond to which faces
-        before setting boundary conditions.
+        Cheaper than ``audit_model`` when one feature is all you need.
 
         Args:
-            geometry_name: Geometry sequence name (default: first geometry)
-            component_name: Component name (default: 'comp1')
+            physics_name: Interface tag or label
+            feature_path: '/'-separated tag path, e.g. 'es2' or 'es2/er1'
             model_name: Model name (default: current model)
 
         Returns:
-            List of boundaries with their numbers and areas
+            Feature tag/label/type/active, selection, properties and sub-features.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return feature_info_core(model, physics_name, feature_path)
 
-        try:
-            jm = model.java
-
-            comp = jm.component(component_name)
-            if comp is None:
-                return {"success": False, "error": f"Component '{component_name}' not found."}
-
-            geom_tag = geometry_name
-            if not geom_tag:
-                geoms = comp.geom()
-                if geoms.size() == 0:
-                    return {"success": False, "error": "No geometries in component."}
-                geom_tag = str(geoms.tags()[0])
-
-            geom = comp.geom(geom_tag)
-            geom.run()
-
-            nboundary = geom.getNBoundaries()
-            ndomain = geom.getNDomains()
-
-            boundaries = []
-            for i in range(1, nboundary + 1):
-                try:
-                    bd_info = {"boundary_number": i}
-                    boundaries.append(bd_info)
-                except Exception:
-                    boundaries.append({"boundary_number": i, "error": "Could not get info"})
-
-            return {
-                "success": True,
-                "geometry": geom_tag,
-                "total_boundaries": nboundary,
-                "total_domains": ndomain,
-                "boundaries": boundaries,
-                "hint": "Use boundary_number to set boundary conditions with physics_configure_boundary",
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to get boundaries: {str(e)}"}
-    
-    @mcp.tool()
-    def physics_interactive_setup_flow(
-        physics_name: str = "Laminar Flow",
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Interactive setup wizard for Laminar Flow boundary conditions.
-        
-        This tool helps identify and configure flow boundary conditions:
-        1. Lists all available boundaries
-        2. Prompts user to select inlet, outlet, and wall boundaries
-        3. Configures appropriate boundary conditions
-        
-        Args:
-            physics_name: Name of the Laminar Flow physics interface
-            model_name: Model name (default: current model)
-        
-        Returns:
-            Boundary information and setup instructions
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
-        try:
-            # Get geometry boundaries
-            boundaries_info = geometry_get_boundaries(None, model_name)
-            if not boundaries_info.get("success"):
-                return boundaries_info
-            
-            return {
-                "success": True,
-                "message": "Interactive Flow Setup - Please specify boundaries",
-                "available_boundaries": boundaries_info["total_boundaries"],
-                "boundaries": boundaries_info["boundaries"],
-                "setup_instructions": {
-                    "step1": "Identify which boundary numbers are INLETS (flow enters)",
-                    "step2": "Identify which boundary numbers are OUTLETS (flow exits)",
-                    "step3": "Use physics_configure_boundary to set conditions",
-                },
-                "boundary_condition_types": {
-                    "InletBoundary": "Set inlet velocity (U0 parameter)",
-                    "OutletBoundary": "Set outlet pressure (p0 parameter, default 0)",
-                    "Wall": "No-slip wall (default for unspecified boundaries)",
-                    "Symmetry": "Symmetry plane",
-                },
-                "example_usage": {
-                    "inlet": "physics_configure_boundary(physics_name='Laminar Flow', boundary_condition='InletBoundary', boundary_selection=[1, 2], properties={'U0': '1[mm/s]'})",
-                    "outlet": "physics_configure_boundary(physics_name='Laminar Flow', boundary_condition='OutletBoundary', boundary_selection=[3])",
-                },
-                "next_step": "Please tell me which boundary numbers to use for inlet(s) and outlet(s)",
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Interactive setup failed: {str(e)}"}
-    
-    @mcp.tool()
-    def physics_setup_flow_boundaries(
+    @mcp.tool(annotations=WRITE)
+    def physics_feature_create(
         physics_name: str,
-        inlet_boundaries: Sequence[int],
-        outlet_boundaries: Sequence[int],
-        inlet_velocity: str = "1[mm/s]",
-        outlet_pressure: str = "0",
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Setup Laminar Flow boundary conditions with specified boundaries.
-        
-        This tool configures inlet velocity and outlet pressure boundary conditions
-        for a fluid flow simulation.
-        
-        Args:
-            physics_name: Name of the Laminar Flow physics interface
-            inlet_boundaries: List of boundary numbers for inlets
-            outlet_boundaries: List of boundary numbers for outlets
-            inlet_velocity: Inlet velocity expression (default: "1[mm/s]")
-            outlet_pressure: Outlet pressure expression (default: "0")
-            model_name: Model name (default: current model)
-        
-        Returns:
-            Configuration confirmation
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
-        try:
-            jm = model.java
-            
-            # Find physics in component
-            physics_interfaces = model.physics()
-            if physics_name not in physics_interfaces:
-                return {"success": False, "error": f"Physics '{physics_name}' not found. Available: {physics_interfaces}"}
-            
-            # Get component and physics
-            physics_java = _find_physics_java(jm, physics_name)
-
-            if physics_java is None:
-                return {"success": False, "error": f"Could not find physics interface: {physics_name}"}
-
-            results = {"inlets": [], "outlets": []}
-
-            for i, boundary in enumerate(inlet_boundaries):
-                inlet_tag = _make_tag("inl")
-                inlet = physics_java.create(inlet_tag, 'InletBoundary')
-                inlet.selection().set([int(boundary)])
-                inlet.set('U0', inlet_velocity)
-                inlet.label(f'Inlet {i+1} (Boundary {boundary})')
-                results["inlets"].append({
-                    "tag": inlet_tag,
-                    "boundary": boundary,
-                    "velocity": inlet_velocity
-                })
-            
-            for i, boundary in enumerate(outlet_boundaries):
-                outlet_tag = _make_tag("out")
-                outlet = physics_java.create(outlet_tag, 'OutletBoundary')
-                outlet.selection().set([int(boundary)])
-                outlet.set('p0', outlet_pressure)
-                outlet.label(f'Outlet {i+1} (Boundary {boundary})')
-                results["outlets"].append({
-                    "tag": outlet_tag,
-                    "boundary": boundary,
-                    "pressure": outlet_pressure
-                })
-            
-            return {
-                "success": True,
-                "physics": physics_name,
-                "configured_boundaries": results,
-                "inlet_velocity": inlet_velocity,
-                "outlet_pressure": outlet_pressure,
-                "message": f"Configured {len(inlet_boundaries)} inlet(s) and {len(outlet_boundaries)} outlet(s)",
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to setup boundaries: {str(e)}"}
-
-    @mcp.tool()
-    def physics_interactive_setup_heat(
-        physics_name: str = "Heat Transfer in Solids",
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Interactive setup wizard for Heat Transfer boundary conditions.
-        
-        This tool helps identify and configure thermal boundary conditions:
-        1. Lists all available boundaries
-        2. Shows typical boundary condition types for thermal analysis
-        3. Provides setup instructions
-        
-        Args:
-            physics_name: Name of the Heat Transfer physics interface
-            model_name: Model name (default: current model)
-        
-        Returns:
-            Boundary information and setup instructions
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
-        try:
-            boundaries_info = geometry_get_boundaries(None, model_name)
-            if not boundaries_info.get("success"):
-                return boundaries_info
-            
-            return {
-                "success": True,
-                "message": "Interactive Heat Transfer Setup",
-                "available_boundaries": boundaries_info["total_boundaries"],
-                "boundaries": boundaries_info["boundaries"],
-                "boundary_condition_types": {
-                    "TemperatureBoundary": "Fixed temperature (heat sink/source)",
-                    "HeatFluxBoundary": "Prescribed heat flux (heat source)",
-                    "ConvectiveHeatFlux": "Convection cooling/heating",
-                    "Symmetry": "Symmetry plane (adiabatic)",
-                    "ThermalInsulation": "Thermal insulation (default)"
-                },
-                "typical_setup": {
-                    "heat_source": "Use HeatFluxBoundary with q0 parameter (W/m^2)",
-                    "heat_sink": "Use TemperatureBoundary with T0 parameter (K or degC)",
-                    "convection": "Use ConvectiveHeatFlux with h and Text parameters"
-                },
-                "example_usage": {
-                    "heat_source": "physics_setup_heat_boundaries(physics_name='Heat Transfer in Solids', heat_flux_boundaries=[1, 2], heat_flux_value='1e6[W/m^2]')",
-                    "heat_sink": "physics_setup_heat_boundaries(physics_name='Heat Transfer in Solids', temperature_boundaries=[3], temperature_value='293.15[K]')"
-                },
-                "next_step": "Tell me which boundary numbers to use for heat source and heat sink",
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Interactive setup failed: {str(e)}"}
-
-    @mcp.tool()
-    def physics_setup_heat_boundaries(
-        physics_name: str,
-        heat_flux_boundaries: Optional[Sequence[int]] = None,
-        temperature_boundaries: Optional[Sequence[int]] = None,
-        convection_boundaries: Optional[Sequence[int]] = None,
-        heat_flux_value: str = "1e6[W/m^2]",
-        temperature_value: str = "293.15[K]",
-        convection_coeff: str = "10[W/(m^2*K)]",
-        ambient_temp: str = "293.15[K]",
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        Setup Heat Transfer boundary conditions with specified boundaries.
-        
-        This tool configures thermal boundary conditions for heat transfer simulation:
-        - Heat flux boundaries (heat sources)
-        - Temperature boundaries (heat sinks)
-        - Convective cooling/heating boundaries
-        
-        Args:
-            physics_name: Name of the Heat Transfer physics interface
-            heat_flux_boundaries: List of boundary numbers for heat flux
-            temperature_boundaries: List of boundary numbers for fixed temperature
-            convection_boundaries: List of boundary numbers for convection
-            heat_flux_value: Heat flux value (default: "1e6[W/m^2]")
-            temperature_value: Temperature value (default: "293.15[K]" = 20°C)
-            convection_coeff: Convection coefficient (default: "10[W/(m^2*K)]")
-            ambient_temp: Ambient temperature for convection (default: "293.15[K]")
-            model_name: Model name (default: current model)
-        
-        Returns:
-            Configuration confirmation
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-
-        heat_flux_boundaries = heat_flux_boundaries or []
-        temperature_boundaries = temperature_boundaries or []
-        convection_boundaries = convection_boundaries or []
-
-        try:
-            jm = model.java
-
-            physics_interfaces = model.physics()
-            if physics_name not in physics_interfaces:
-                return {"success": False, "error": f"Physics '{physics_name}' not found. Available: {physics_interfaces}"}
-
-            physics_java = _find_physics_java(jm, physics_name)
-
-            if physics_java is None:
-                return {"success": False, "error": f"Could not find physics interface: {physics_name}"}
-
-            results = {"heat_flux": [], "temperature": [], "convection": []}
-
-            for i, boundary in enumerate(heat_flux_boundaries):
-                tag = _make_tag("hf")
-                bc = physics_java.create(tag, 'HeatFluxBoundary')
-                bc.selection().set([int(boundary)])
-                bc.set('q0', heat_flux_value)
-                bc.label(f'Heat Flux {i+1} (Boundary {boundary})')
-                results["heat_flux"].append({
-                    "tag": tag,
-                    "boundary": boundary,
-                    "heat_flux": heat_flux_value
-                })
-            
-            for i, boundary in enumerate(temperature_boundaries):
-                tag = _make_tag("temp")
-                bc = physics_java.create(tag, 'TemperatureBoundary')
-                bc.selection().set([int(boundary)])
-                bc.set('T0', temperature_value)
-                bc.label(f'Temperature {i+1} (Boundary {boundary})')
-                results["temperature"].append({
-                    "tag": tag,
-                    "boundary": boundary,
-                    "temperature": temperature_value
-                })
-            
-            for i, boundary in enumerate(convection_boundaries):
-                tag = _make_tag("conv")
-                bc = physics_java.create(tag, 'ConvectiveHeatFlux')
-                bc.selection().set([int(boundary)])
-                bc.set('h', convection_coeff)
-                bc.set('Text', ambient_temp)
-                bc.label(f'Convection {i+1} (Boundary {boundary})')
-                results["convection"].append({
-                    "tag": tag,
-                    "boundary": boundary,
-                    "h": convection_coeff,
-                    "T_amb": ambient_temp
-                })
-            
-            return {
-                "success": True,
-                "physics": physics_name,
-                "configured_boundaries": results,
-                "summary": {
-                    "heat_flux_boundaries": len(heat_flux_boundaries),
-                    "temperature_boundaries": len(temperature_boundaries),
-                    "convection_boundaries": len(convection_boundaries)
-                },
-                "message": f"Configured {len(heat_flux_boundaries)} heat flux, {len(temperature_boundaries)} temperature, and {len(convection_boundaries)} convection boundaries",
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to setup heat boundaries: {str(e)}"}
-
-    @mcp.tool()
-    def physics_boundary_selection(
-        physics_name: str,
-        boundary_condition_type: str,
-        boundary_numbers: Sequence[int],
+        feature_type: str,
+        tag: Optional[str] = None,
+        parent: Optional[str] = None,
+        dim: Optional[int] = None,
+        selection=None,
+        selection_all: bool = False,
         properties: Optional[dict] = None,
-        model_name: Optional[str] = None
+        label: Optional[str] = None,
+        physics_type_hint: Optional[str] = None,
+        model_name: Optional[str] = None,
     ) -> dict:
-        """
-        Generic boundary condition setup with boundary selection.
+        """Create a physics feature, optionally nested under a parent.
 
-        Use this tool to configure any boundary condition by specifying:
-        1. The physics interface name
-        2. The boundary condition type
-        3. The boundary numbers to apply the condition to
-        4. Properties specific to the boundary condition
+        Nesting is what electrochemical reactions need: an ElectrodeReaction lives
+        under an ElectrodeSurface, not at interface level.
 
-        Common boundary condition types by physics:
+        Two things make creation reliable:
 
-        Heat Transfer (ht):
-        - Temperature: Set T0 (temperature)
-        - HeatFlux: Set q0 (heat flux)
-        - ConvectiveHeatFlux: Set h (coefficient), Text (ambient temp)
+        * ``physics_type_hint`` enables registry-driven dimension resolution. Many
+          features only create at one specific entity dimension, and the wrong one
+          raises an opaque COMSOL error. With the hint the verified dimension is
+          tried first, and singleton features reuse their existing instance
+          instead of failing on a duplicate.
+        * ``dim`` overrides that when you know better.
 
-        Laminar Flow (spf):
-        - InletBoundary: Set U0 (velocity)
-        - OutletBoundary: Set p0 (pressure)
-        - Wall: No-slip wall
-
-        Solid Mechanics (solid):
-        - Fixed: Fixed constraint
-        - BoundaryLoad: Set Fx, Fy, Fz or FAx, FAy, FAz
+        Without either, the tool tries geometric dimension, then one lower, then 1
+        and 0, and reports every error it hit.
 
         Args:
-            physics_name: Name or label of the physics interface
-            boundary_condition_type: Type of boundary condition
-            boundary_numbers: List of boundary numbers
-            properties: Dictionary of property names and values
+            physics_name: Interface tag or label
+            feature_type: COMSOL feature type, e.g. 'ElectrodeReaction', 'Wall',
+                'Inflow', 'Ground'
+            tag: Feature tag (auto-generated when omitted)
+            parent: Parent feature path for nesting, e.g. 'es2'
+            dim: Entity dimension override (1 = boundary in 2D, 2 = domain)
+            selection: Entity numbers, 'all', or a named-selection tag
+            selection_all: Select every entity (default False)
+            properties: ``{property: value}`` applied after creation
+            label: Display label
+            physics_type_hint: Interface type, e.g. 'LithiumIonBatteryMPH', for
+                registry-driven dimension and singleton handling
             model_name: Model name (default: current model)
 
         Returns:
-            Configuration confirmation
+            Created feature with type readback; rejected properties are reported.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return feature_create_core(
+            model, physics_name, feature_type, tag=tag, parent=parent, dim=dim,
+            selection=selection, selection_all=selection_all,
+            properties=properties, label=label,
+            physics_type_hint=physics_type_hint,
+        )
 
-        properties = properties or {}
+    @mcp.tool(annotations=WRITE_IDEMPOTENT)
+    def physics_feature_set(
+        physics_name: str,
+        feature_path: str,
+        properties: dict,
+        model_name: Optional[str] = None,
+    ) -> dict:
+        """Set properties on an existing physics feature at any nesting depth.
 
-        try:
-            jm = model.java
+        Values may be strings, numbers, or lists for array properties. The special
+        key ``label`` renames the feature. Every applied value is read back.
 
-            physics_java = _find_physics_java(jm, physics_name)
+        Args:
+            physics_name: Interface tag or label
+            feature_path: '/'-separated tag path ('es2' or nested 'es2/er1')
+            properties: ``{property: value}`` dict
+            model_name: Model name (default: current model)
 
-            if physics_java is None:
-                return {"success": False, "error": f"Physics interface not found: {physics_name}"}
+        Returns:
+            applied/failed lists plus readback values.
+        """
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return feature_set_core(model, physics_name, feature_path, properties)
 
-            tag = _make_tag("bc")
-            bc = physics_java.create(tag, boundary_condition_type)
-            bc.selection().set([int(b) for b in boundary_numbers])
+    @mcp.tool(annotations=READ)
+    def physics_feature_properties(
+        physics_name: str,
+        feature_tag: str,
+        parent_tag: Optional[str] = None,
+        model_name: Optional[str] = None,
+    ) -> dict:
+        """List the property names COMSOL accepts for one feature.
 
-            for prop_name, prop_value in properties.items():
-                try:
-                    bc.set(prop_name, prop_value)
-                except Exception:
-                    pass
+        Ask this before setting properties on an unfamiliar feature rather than
+        guessing names. ``catalog_features`` gives the same information offline,
+        without a running session.
 
-            bc.label(f'{boundary_condition_type} (Boundaries {list(boundary_numbers)})')
+        Args:
+            physics_name: Interface tag or label
+            feature_tag: Feature tag or label
+            parent_tag: Parent feature tag, when the feature is nested
+            model_name: Model name (default: current model)
 
-            return {
-                "success": True,
-                "physics": physics_name,
-                "boundary_condition": {
-                    "type": boundary_condition_type,
-                    "tag": tag,
-                    "boundaries": list(boundary_numbers),
-                    "properties": properties
-                },
-                "message": f"Created {boundary_condition_type} on boundaries {list(boundary_numbers)}",
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to create boundary condition: {str(e)}"}
+        Returns:
+            Sorted property names.
+        """
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return feature_properties_core(model, physics_name, feature_tag,
+                                       parent_tag=parent_tag)
 
+    @mcp.tool(annotations=WRITE_IDEMPOTENT)
+    def physics_feature_toggle(
+        physics_name: str,
+        feature_path: str,
+        enabled: bool,
+        model_name: Optional[str] = None,
+    ) -> dict:
+        """Enable or disable a physics feature.
 
+        A disabled feature stays in the model but is excluded from the solve, which
+        is the usual explanation for "why is this boundary condition not active".
+
+        Args:
+            physics_name: Interface tag or label
+            feature_path: Feature tag path
+            enabled: True to enable, False to disable
+            model_name: Model name (default: current model)
+
+        Returns:
+            The new active state.
+        """
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return feature_toggle_core(model, physics_name, feature_path, enabled)
+
+    @mcp.tool(annotations=DESTROY)
+    def physics_feature_delete(
+        physics_name: str,
+        feature_path: str,
+        model_name: Optional[str] = None,
+    ) -> dict:
+        """Delete a physics feature, including nested ones.
+
+        Destructive to the in-memory model; save a version first if the feature is
+        not reproducible from a script.
+
+        Args:
+            physics_name: Interface tag or label
+            feature_path: Feature tag path; 'es2/er1' deletes only er1
+            model_name: Model name (default: current model)
+
+        Returns:
+            Confirmation of removal.
+        """
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return feature_delete_core(model, physics_name, feature_path)
+
+    @mcp.tool(annotations=WRITE_IDEMPOTENT)
+    def physics_set_feature_selection(
+        physics_name: str,
+        feature_path: str,
+        selection: Union[list, str],
+        model_name: Optional[str] = None,
+    ) -> dict:
+        """Change the geometric selection of an existing physics feature.
+
+        COMSOL's default features ship with a selection that usually has to be
+        corrected — a default Wall on the wrong boundaries, an Outlet on all of
+        them. This is that write path.
+
+        Args:
+            physics_name: Interface tag or label
+            feature_path: Feature tag path ('wallbc1' or nested 'es2/er1')
+            selection: Entity numbers, 'all', or a named-selection tag
+            model_name: Model name (default: current model)
+
+        Returns:
+            The applied selection plus a readback.
+        """
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return set_feature_selection_core(model, physics_name, feature_path,
+                                          selection)
+
+    @mcp.tool(annotations=WRITE_IDEMPOTENT)
+    def physics_set_interface_selection(
+        physics_name: str,
+        selection: Union[list, str],
+        model_name: Optional[str] = None,
+    ) -> dict:
+        """Set the domain selection of a physics interface itself.
+
+        This decides where the interface is solved at all — restricting Laminar
+        Flow to the fluid domain keeps it from being solved inside solid
+        electrodes. Feature-level selections cannot do that; this can.
+
+        Args:
+            physics_name: Interface tag or label
+            selection: Domain numbers, 'all', or a named-selection tag
+            model_name: Model name (default: current model)
+
+        Returns:
+            The applied selection plus a readback.
+        """
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return set_interface_selection_core(model, physics_name, selection)
+
+    @mcp.tool(annotations=READ)
+    def physics_interface_properties(
+        physics_name: str,
+        property_group: str,
+        model_name: Optional[str] = None,
+    ) -> dict:
+        """Read an interface-level property group.
+
+        Some interfaces keep their main settings outside any feature, in property
+        groups on the interface node itself — a lumped battery keeps its capacity,
+        initial state of charge, applied current and cycling settings in
+        ``BatterySettings``, and its equilibrium-potential model in
+        ``CellEquilibriumPotentialProp``.
+
+        Args:
+            physics_name: Interface tag or label
+            property_group: Group tag, e.g. "BatterySettings"
+            model_name: Model name (default: current model)
+
+        Returns:
+            Property names and current values.
+        """
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return interface_properties_core(model, physics_name, property_group)
+
+    @mcp.tool(annotations=WRITE)
+    def physics_interface_set(
+        physics_name: str,
+        property_group: str,
+        properties: dict,
+        model_name: Optional[str] = None,
+    ) -> dict:
+        """Write an interface-level property group.
+
+        This is how the main settings of a battery interface are configured — they
+        are not feature properties. For ``LumpedBattery``'s ``BatterySettings``:
+
+            {"Q_cell0": "2.3[A*h]", "SOC_cell0": "1.0",
+             "I_app": "-2.3[A]", "AddFormationLoss": "0"}
+
+        ``I_app`` negative discharges. ``AddFormationLoss: "0"`` disables the 5 %
+        formation loss COMSOL adds by default.
+
+        Args:
+            physics_name: Interface tag or label
+            property_group: Group tag, e.g. "BatterySettings"
+            properties: ``{property: value}`` dict
+            model_name: Model name (default: current model)
+
+        Returns:
+            Per-property acceptance report with the new values.
+        """
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return interface_set_core(model, physics_name, property_group, properties)
+
+    @mcp.tool(annotations=WRITE)
+    def physics_boundary_create(
+        physics_name: str,
+        conditions,
+        dimension: Optional[int] = None,
+        model_name: Optional[str] = None,
+    ) -> dict:
+        """Create boundary or domain conditions on a physics interface.
+
+        One tool for every condition type: a COMSOL condition is always the same
+        three steps — create a feature of a type, select entities, set properties.
+        Pass a single dict for one condition or a list for a batch.
+
+        Each item accepts:
+
+        * ``type`` (required) — COMSOL feature type, e.g. 'Temperature',
+          'HeatFlux', 'Ground', 'ElectricPotential', 'InletBoundary',
+          'OutletBoundary', 'Wall', 'SoundHard', 'DirichletBoundary'
+        * ``boundaries`` / ``domains`` / ``edges`` / ``points`` — entity numbers
+        * ``selection_name`` — a named selection instead of numbers
+        * ``properties`` — the condition's property values
+        * ``dimension``, ``tag``, ``label`` — optional overrides
+
+        Property names are passed through, not hardcoded: heat flux is
+        ``{"q0": "1e6[W/m^2]"}``, fixed temperature ``{"T0": "293.15[K]"}``,
+        convection ``{"h": "10[W/(m^2*K)]", "Text": "293.15[K]"}``, an inlet
+        ``{"U0": "1[mm/s]"}``, an outlet ``{"p0": "0"}``. Use
+        ``catalog_features(interface_id)`` to look up the names for any interface.
+
+        Rejected properties are always reported, never swallowed — a condition
+        that exists but silently ignores its value is worse than a failed call.
+
+        Args:
+            physics_name: Interface tag or label
+            conditions: One condition dict, or a list of them
+            dimension: Default entity dimension (default: derived from the geometry)
+            model_name: Model name (default: current model)
+
+        Returns:
+            Created conditions and, separately, those that failed.
+        """
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return boundary_create_core(model, physics_name, conditions,
+                                    dimension=dimension)
+
+    @mcp.tool(annotations=WRITE)
+    def physics_builder_generate(
+        filepath: str,
+        typename: str,
+        label: str,
+        field_variable: str,
+        weak_expression: str,
+        diffusivity_param: str = "D",
+        source_param: str = "f",
+        boundary_param: str = "u0",
+        extra_substitutions: Optional[dict] = None,
+    ) -> dict:
+        """Generate a custom physics interface (.mphphb) from the bundled template.
+
+        The template carries one dependent variable, one weak-form domain equation,
+        two domain inputs (diffusivity, source), one Dirichlet boundary group and a
+        zero-flux default. For steady diffusion the weak expression is
+        ``D*∇u·test(∇u)-f*test(u)``.
+
+        After generating, call ``physics_builder_register`` and restart the COMSOL
+        session: registration is only read at session start.
+
+        Args:
+            filepath: Output .mphphb path
+            typename: Interface type for physics().create, e.g. "MyDiffusion"
+            label: Display name, e.g. "My Steady Diffusion"
+            field_variable: Dependent variable name, e.g. "u"
+            weak_expression: COMSOL weak form referencing the field variable,
+                the diffusivity/source parameters and test(...)
+            diffusivity_param: Name of the diffusivity input (default D)
+            source_param: Name of the source input (default f)
+            boundary_param: Name of the boundary-value input (default u0)
+            extra_substitutions: Optional ``{old: new}`` replacements applied to
+                every property value
+
+        Returns:
+            Generated file path and the parameters it declares.
+        """
+        return generate_mphphb(
+            filepath, typename, label, field_variable, weak_expression,
+            diffusivity_param, source_param, boundary_param,
+            extra_substitutions=extra_substitutions,
+        )
+
+    @mcp.tool(annotations=WRITE)
+    def physics_builder_register(filepath: str) -> dict:
+        """Register a .mphphb as a development file, then restart the session.
+
+        Writes ``physicsbuilder.settings.developmentfiles`` and ``usebuilder=on``
+        into BOTH ``comsol.prefs`` and ``comsolserver.prefs``. Duplicate entries
+        break interface loading, so existing entries are unescaped and deduplicated
+        first. COMSOL booleans are on/off — ``true`` is silently ignored.
+
+        Registration is read at session start: restart the COMSOL session, then
+        ``physics().create(tag, typename, geom)`` works like a built-in interface.
+        A model that uses a custom physics does not embed its definition, so the
+        .mphphb must be registered on every machine that opens it.
+
+        Args:
+            filepath: Path to the .mphphb file
+
+        Returns:
+            Which preference files were changed.
+        """
+        return register_mphphb(filepath)
+
+    @mcp.tool(annotations=READ)
+    def physics_builder_status() -> dict:
+        """Show the current Physics Builder registration state.
+
+        Returns:
+            The development-file list and usebuilder flag per preference file.
+        """
+        return ok(prefs=_builder_status())

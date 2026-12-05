@@ -6,33 +6,33 @@ a real COMSOL 6.3 session** (Battery Design, Electrochemistry, Fuel Cell &
 Electrolyzer, Electrodeposition, and Corrosion modules are licensed on this
 machine). The authoritative registry lives in
 `src/tools/electrochemistry_data.py`; query it at runtime with
-`electrochemistry_get_interfaces` and `electrochemistry_get_feature_types`.
+`catalog_search` and `catalog_features`.
 
 ## Tools
 
 | Tool | Purpose |
 | --- | --- |
-| `electrochemistry_get_interfaces` | List the 26 verified interface types (with categories and modules) |
-| `electrochemistry_get_feature_types` | List verified feature types of one interface, incl. dimensions and subfeatures |
-| `electrochemistry_add_interface` | Add a verified interface to a component/geometry |
-| `electrochemistry_list_features` | Inspect an interface's features with their **actual** COMSOL types (`getType()`) |
-| `electrochemistry_add_feature` | Create any verified feature (incl. subfeatures via `parent_feature`) |
-| `electrochemistry_set_feature_selection` | Assign domains/boundaries to an existing feature |
-| `electrochemistry_set_feature_properties` | Set feature properties; rejected names are reported explicitly |
-| `electrochemistry_list_feature_properties` | Ask COMSOL for the valid property names of a feature |
-| `electrochemistry_list_interface_properties` | Read an interface-level property group (e.g. `BatterySettings`) |
-| `electrochemistry_set_interface_properties` | Configure an interface-level property group |
+| `catalog_search` | List the 26 verified interface types (with categories and modules) |
+| `catalog_features` | List verified feature types of one interface, incl. dimensions and subfeatures |
+| `physics_add` | Add a verified interface to a component/geometry |
+| `physics_list_features` | Inspect an interface's features with their **actual** COMSOL types (`getType()`) |
+| `physics_feature_create` | Create any verified feature (incl. subfeatures via `parent_feature`) |
+| `physics_set_feature_selection` | Assign domains/boundaries to an existing feature |
+| `physics_feature_set` | Set feature properties; rejected names are reported explicitly |
+| `physics_feature_properties` | Ask COMSOL for the valid property names of a feature |
+| `physics_interface_properties` | Read an interface-level property group (e.g. `BatterySettings`) |
+| `physics_interface_set` | Configure an interface-level property group |
 
 Recommended loop for an unfamiliar feature:
-`electrochemistry_get_feature_types` → `electrochemistry_add_feature` →
-`electrochemistry_list_feature_properties` → `electrochemistry_set_feature_properties`.
+`catalog_features` → `physics_feature_create` →
+`physics_feature_properties` → `physics_feature_set`.
 
 ## Interface-level property groups (battery interfaces)
 
 The main settings of the battery interfaces are NOT feature properties - they
 live in interface-level property groups, accessible with
-`electrochemistry_list_interface_properties` /
-`electrochemistry_set_interface_properties`:
+`physics_interface_properties` /
+`physics_interface_set`:
 
 - **`BatterySettings`** (all battery interfaces): `Q_cell0` (cell capacity,
   default `1[A*h]`), `SOC_cell0` (initial state of charge), `I_app` (applied
@@ -44,7 +44,7 @@ live in interface-level property groups, accessible with
   (`EocvrefAnddEocvdT` = OCV option).
 
 Reference a battery interface by its **tag** (returned by
-`electrochemistry_add_interface`); the auto-generated label is localized
+`physics_add`); the auto-generated label is localized
 (e.g. "集总电池 1" on a Chinese COMSOL installation).
 
 ## Verified end-to-end example: 18650 1C constant-current discharge
@@ -52,12 +52,12 @@ Reference a battery interface by its **tag** (returned by
 Task: simulate a 2.3 Ah 18650 cell discharging at 1C for 1 h
 (24/24 live checks passed on a real COMSOL 6.3 session):
 
-1. `electrochemistry_add_interface("LumpedBattery")`
-2. `electrochemistry_set_interface_properties(tag, "BatterySettings",
+1. `physics_add("LumpedBattery")`
+2. `physics_interface_set(tag, "BatterySettings",
    {"Q_cell0": "2.3[A*h]", "SOC_cell0": "1.0", "I_app": "-2.3[A]",
    "AddFormationLoss": "0"})`
 3. OCV-SOC table on the Cell Equilibrium Potential feature (`cep1`):
-   `electrochemistry_set_feature_properties(tag, "cep1",
+   `physics_feature_set(tag, "cep1",
    {"Eocv": ["3.00[V]", ..., "4.20[V]"], "SOC_Eocv": ["0", ..., "1"]})`
    (13-point typical LCO curve)
 4. `mesh_create`, then `study_create("TimeDependent", step_properties=
@@ -95,7 +95,7 @@ a valid COMSOL API type name.
 
 ## Feature dimension rules
 
-`electrochemistry_add_feature` resolves the feature dimension automatically:
+`physics_feature_create` resolves the feature dimension automatically:
 
 - The **interface's selection dimension** is the "domain" level. Plain
   interfaces select whole domains (3D → domain=3, boundary=2); **shell**
@@ -110,10 +110,10 @@ a valid COMSOL API type name.
 
 ## Singleton features
 
-`"singleton": true` in the registry (and in `electrochemistry_get_feature_types`)
+`"singleton": true` in the registry (and in `catalog_features`)
 means the interface already creates one instance by default and COMSOL refuses a
 second (`只允许此特征的一个实例` / "only one instance of this feature allowed").
-`electrochemistry_add_feature` detects this and **configures the existing
+`physics_feature_create` detects this and **configures the existing
 instance instead**. Examples: `SOCAndInitialChargeDistribution`,
 `CellEquilibriumPotential`, all `SingleParticleBattery` and `BatteryPack`
 features.
@@ -140,7 +140,7 @@ subfeatures (registry `default_children`):
 ## Property names (verified examples)
 
 Property names are COMSOL-internal and often differ from GUI labels; always
-check with `electrochemistry_list_feature_properties`:
+check with `physics_feature_properties`:
 
 - `ElectroSurface` (ElectrodeSurface): ~100 properties; the boundary-condition
   selector is `BoundaryCondition` with verified values `ElectricPotential`

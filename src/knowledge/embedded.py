@@ -1,8 +1,21 @@
-"""Knowledge base tools for COMSOL MCP Server."""
+"""Embedded documentation tools, the docs_* layer.
+
+None of these need a COMSOL session: the topics are markdown shipped in
+``prompts/`` and the PDF search reads a local vector index. They answer the
+questions that are cheaper to answer from prose than from trial and error — which
+boundary condition a physics topic expects, why a mesh failed, what the full
+battery workflow looks like.
+
+Not part of the Model Builder tree; they are reference material alongside the
+``catalog_*`` layer.
+"""
 
 from pathlib import Path
 from typing import Optional
+
 from mcp.server.fastmcp import FastMCP
+
+from ..tools._annotations import READ
 
 KNOWLEDGE_DIR = Path(__file__).parent / "prompts"
 
@@ -61,7 +74,7 @@ KNOWLEDGE_FILES = {
 
 TOPIC_GUIDES = {
     "electrostatics": {
-        "physics": "electrostatic",
+        "call": 'physics_add(physics_type="Electrostatics")',
         "boundary_conditions": ["Ground", "ElectricPotential", "SurfaceChargeDensity", "Terminal"],
         "common_expressions": ["es.normE", "es.V", "es.intWe"],
         "tips": [
@@ -71,7 +84,7 @@ TOPIC_GUIDES = {
         ],
     },
     "heat_transfer": {
-        "physics": "heat_transfer",
+        "call": 'physics_add(physics_type="HeatTransfer")',
         "boundary_conditions": ["Temperature", "HeatFlux", "ConvectiveHeatFlux", "Radiation"],
         "common_expressions": ["T", "ht.qx", "ht.gradT", "ht.Tmax"],
         "tips": [
@@ -81,7 +94,7 @@ TOPIC_GUIDES = {
         ],
     },
     "solid_mechanics": {
-        "physics": "solid_mechanics",
+        "call": 'physics_add(physics_type="SolidMechanics")',
         "boundary_conditions": ["Fixed", "Roller", "Symmetry", "BoundaryLoad", "Displacement"],
         "common_expressions": ["solid.mises", "solid.disp", "solid.u", "solid.v", "solid.w"],
         "tips": [
@@ -91,7 +104,7 @@ TOPIC_GUIDES = {
         ],
     },
     "fluid_flow": {
-        "physics": "laminar_flow",
+        "call": 'physics_add(physics_type="LaminarFlow")',
         "boundary_conditions": ["Wall", "Inlet", "Outlet", "Symmetry", "Slip"],
         "common_expressions": ["u", "v", "w", "p", "spf.U"],
         "tips": [
@@ -101,7 +114,7 @@ TOPIC_GUIDES = {
         ],
     },
     "pressure_acoustics": {
-        "physics": "pressure_acoustics",
+        "call": 'physics_add(physics_type="PressureAcoustics", physics_tag="acpr")',
         "boundary_conditions": [
             "SoundHard",
             "SoundSoft",
@@ -120,7 +133,7 @@ TOPIC_GUIDES = {
         ],
     },
     "coefficient_form_pde": {
-        "physics": "coefficient_form_pde",
+        "call": 'physics_add(physics_type="CoefficientFormPDE")',
         "boundary_conditions": [
             "DirichletBoundary",
             "FluxBoundary",
@@ -131,11 +144,11 @@ TOPIC_GUIDES = {
         "tips": [
             "Set coefficient values through equation_properties",
             "Coefficient dimensions depend on the number of dependent variables",
-            "Use physics_get_pde_boundary_conditions for boundary property names",
+            "Use catalog_features(interface_id) for boundary property names",
         ],
     },
     "general_form_pde": {
-        "physics": "general_form_pde",
+        "call": 'physics_add(physics_type="GeneralFormPDE")',
         "boundary_conditions": [
             "DirichletBoundary",
             "FluxBoundary",
@@ -146,11 +159,11 @@ TOPIC_GUIDES = {
         "tips": [
             "Set the conservative flux with the Ga equation property",
             "General-form values may be scalar, vector, or matrix expressions",
-            "Use physics_get_pde_boundary_conditions for boundary property names",
+            "Use catalog_features(interface_id) for boundary property names",
         ],
     },
     "weak_form_pde": {
-        "physics": "weak_form_pde",
+        "call": 'physics_add(physics_type="WeakFormPDE")',
         "boundary_conditions": [
             "DirichletBoundary",
             "WeakContribution",
@@ -164,7 +177,7 @@ TOPIC_GUIDES = {
         ],
     },
     "electrochemistry": {
-        "physics": "electrochemistry",
+        "call": 'physics_add(physics_type="LithiumIonBatteryMPH")',
         "boundary_conditions": [
             "ElectrodeSurface",
             "PorousElectrode",
@@ -178,12 +191,12 @@ TOPIC_GUIDES = {
         "common_expressions": ["lb.SOC", "lb.I_1C_cell", "phil", "phis"],
         "tips": [
             "The lithium-ion battery interface type is LithiumIonBatteryMPH",
-            "Use electrochemistry_get_feature_types before adding features; "
+            "Use catalog_features before adding features; "
             "singleton features must be configured, not re-created",
             "Feature dimensions differ for shell interfaces (their 'domain' "
             "level is the boundary selection)",
             "Set mesh before solving; the API does not auto-mesh",
-            "Use electrochemistry_list_feature_properties to discover valid "
+            "Use physics_feature_properties to discover valid "
             "property names (e.g. sigmal with sigmal_mat=userdef)",
         ],
     },
@@ -411,12 +424,12 @@ def get_physics_guide(physics_type: str) -> dict:
         }
     
     guide = TOPIC_GUIDES[physics_type]
-    
+
     return {
         "success": True,
         "physics_type": physics_type,
         "guide": {
-            "tool_to_add": f"physics_add_{guide['physics']}",
+            "tool_to_add": guide["call"],
             "common_boundary_conditions": guide["boundary_conditions"],
             "common_expressions": guide["common_expressions"],
             "tips": guide["tips"],
@@ -563,139 +576,128 @@ def get_pdf_list_modules() -> dict:
         }
 
 
+
+# ---------------------------------------------------------------------------
+# Registration
+# ---------------------------------------------------------------------------
+
 def register_knowledge_tools(mcp: FastMCP) -> None:
-    """Register knowledge base tools with the MCP server."""
-    
-    @mcp.tool()
+    """Register the docs_* tools."""
+
+    @mcp.tool(annotations=READ)
     def docs_get(topic: str) -> dict:
-        """
-        Get documentation on a specific topic.
-        
+        """Get one embedded documentation topic.
+
         Available topics:
-        - "mph_api": MPh Python API reference
-        - "physics_guide": Physics interfaces and boundary conditions
-        - "workflow": Step-by-step modeling workflows
-        - "electrochemistry": Verified battery/electrochemistry interfaces and
-          features (COMSOL 6.3)
-        
+
+        * "mph_api" — the MPh Python API reference
+        * "physics_guide" — physics interfaces and their boundary conditions
+        * "workflow" — step-by-step modelling workflows
+        * "electrochemistry" — battery and fuel-cell interfaces and features,
+          including a complete 18650 1C constant-current discharge walkthrough
+
         Args:
-            topic: Documentation topic to retrieve
-        
+            topic: Topic name; ``docs_list`` enumerates them
+
         Returns:
-            Documentation content for the topic
+            The topic's title, description and full content.
         """
         return get_docs(topic)
-    
-    @mcp.tool()
+
+    @mcp.tool(annotations=READ)
     def docs_list() -> dict:
-        """
-        List all available documentation topics.
-        
+        """List the embedded documentation topics.
+
         Returns:
-            List of available documentation topics with descriptions
+            Topic names with titles, descriptions and keywords.
         """
         return list_docs()
-    
-    @mcp.tool()
-    def physics_get_guide(physics_type: str) -> dict:
-        """
-        Get a quick guide for a specific physics type.
-        
-        Available physics types:
-        - "electrostatics": Electric field and capacitance
-        - "heat_transfer": Thermal analysis
-        - "solid_mechanics": Stress and deformation
-        - "fluid_flow": CFD analysis
-        - "pressure_acoustics": Frequency-domain pressure acoustics
-        - "coefficient_form_pde": Coefficient Form PDE
-        - "general_form_pde": General Form PDE
-        - "weak_form_pde": Weak Form PDE
-        - "electrochemistry": Battery/electrochemistry interfaces (COMSOL 6.3)
-        
+
+    @mcp.tool(annotations=READ)
+    def docs_guide(physics_type: str) -> dict:
+        """Get a quick reference for one physics topic.
+
+        Returns the exact ``physics_add`` call, the common boundary condition
+        types, the usual result expressions and the topic-specific pitfalls.
+
+        Available types: electrostatics, heat_transfer, solid_mechanics,
+        fluid_flow, pressure_acoustics, coefficient_form_pde, general_form_pde,
+        weak_form_pde, electrochemistry.
+
         Args:
-            physics_type: Type of physics to get guide for
-        
+            physics_type: Topic name
+
         Returns:
-            Quick reference guide for the physics type
+            The call to make, boundary conditions, expressions and tips.
         """
         return get_physics_guide(physics_type)
-    
-    @mcp.tool()
-    def troubleshoot(error_type: str, context: Optional[str] = None) -> dict:
-        """
-        Get troubleshooting suggestions for common issues.
-        
-        Common error types:
-        - "geometry_build_failed": Geometry sequence failed to build
-        - "mesh_failed": Mesh generation failed
-        - "solver_no_convergence": Solver did not converge
-        - "memory_error": Out of memory
-        - "license_error": COMSOL license issues
-        
+
+    @mcp.tool(annotations=READ)
+    def docs_troubleshoot(error_type: str, context: Optional[str] = None) -> dict:
+        """Get troubleshooting steps for a common failure.
+
+        Common error types: geometry_build_failed, mesh_failed,
+        solver_no_convergence, memory_error, license_error.
+
         Args:
-            error_type: Type of error encountered
-            context: Additional context about the error
-        
+            error_type: Failure category
+            context: Optional detail to include in the response
+
         Returns:
-            Troubleshooting suggestions
+            Likely causes and the steps that resolve them.
         """
         return get_troubleshoot(error_type, context)
-    
-    @mcp.tool()
-    def modeling_best_practices(category: str) -> dict:
-        """
-        Get best practices for different modeling categories.
-        
-        Categories:
-        - "geometry": Geometry creation and import
-        - "mesh": Mesh generation strategies
-        - "physics": Physics interface configuration
-        - "solver": Solver configuration and optimization
-        - "results": Results evaluation and visualization
-        
+
+    @mcp.tool(annotations=READ)
+    def docs_best_practices(category: str) -> dict:
+        """Get modelling best practices for one area.
+
+        Categories: geometry, mesh, physics, solver, results.
+
         Args:
-            category: Category to get best practices for
-        
+            category: Area name
+
         Returns:
-            Best practices for the specified category
+            Best practices for that area.
         """
         return get_best_practices(category)
-    
-    @mcp.tool()
-    def pdf_search(query: str, n_results: int = 5, module: Optional[str] = None) -> dict:
-        """
-        Search COMSOL PDF documentation using semantic search.
-        
-        This searches through the indexed COMSOL documentation (60+ modules)
-        to find relevant information about physics, modeling, and API usage.
-        
+
+    @mcp.tool(annotations=READ)
+    def docs_pdf_search(query: str, n_results: int = 5,
+                        module: Optional[str] = None) -> dict:
+        """Semantic search over the indexed COMSOL PDF documentation.
+
+        Requires the vector knowledge base to be built
+        (``scripts/build_knowledge_base.py``); ``docs_pdf_status`` reports whether
+        it is. Searching 60+ module manuals is the practical way to answer a
+        question that the embedded topics do not cover.
+
         Args:
-            query: Search query describing what you're looking for
-            n_results: Number of results to return (default: 5, max: 20)
-            module: Optional module filter (e.g., "CFD_Module", "Heat_Transfer_Module")
-        
+            query: What to look for, in natural language
+            n_results: Number of results (default 5, max 20)
+            module: Restrict to one module, e.g. "CFD_Module",
+                "Heat_Transfer_Module"
+
         Returns:
-            Search results with relevant documentation snippets
+            Relevant documentation snippets.
         """
         return get_pdf_search(query, n_results, module)
-    
-    @mcp.tool()
-    def pdf_search_status() -> dict:
-        """
-        Get the status of the PDF documentation search system.
-        
+
+    @mcp.tool(annotations=READ)
+    def docs_pdf_status() -> dict:
+        """Report the state of the PDF search index.
+
         Returns:
-            Status information including whether the knowledge base is built,
-            number of indexed documents, and available modules.
+            Whether the knowledge base is built, how many documents it holds, and
+            which modules are indexed.
         """
         return get_pdf_search_status()
-    
-    @mcp.tool()
-    def pdf_list_modules() -> dict:
-        """
-        List all available COMSOL documentation modules.
-        
+
+    @mcp.tool(annotations=READ)
+    def docs_pdf_modules() -> dict:
+        """List the COMSOL documentation modules available for PDF search.
+
         Returns:
-            List of module names with file counts
+            Module names with their file counts.
         """
         return get_pdf_list_modules()

@@ -1,299 +1,299 @@
-"""Mesh tools for COMSOL MCP Server."""
+"""Mesh: Component ▸ Mesh.
+
+A mesh sequence is bound to one geometry sequence and must be built after the
+geometry is final, because meshing a stale geometry produces a mesh that does not
+match the features.
+
+``mesh_create`` both allocates a sequence (when none exists) and runs it, which is
+what a modelling script normally wants; ``mesh_create_sequence`` only allocates,
+for the case where the size and distribution features are added before the build.
+"""
+
+from __future__ import annotations
 
 from typing import Optional
 
 from mcp.server.fastmcp import FastMCP
 
-from .session import session_manager
-
-
-def _get_component_java(java_model, component_name=None):
-    """Return an explicit component or the model's first component."""
-    if component_name:
-        return java_model.component(component_name)
-    components = java_model.component()
-    if components.size() == 0:
-        raise ValueError("No components defined in the model.")
-    return java_model.component(str(components.tags()[0]))
-
-
-def _get_geometry_tag(component, geometry_name=None):
-    """Return an explicit geometry tag or the component's first geometry."""
-    if geometry_name:
-        return geometry_name
-    geometries = component.geom()
-    if geometries.size() == 0:
-        raise ValueError("No geometries defined in the component.")
-    return str(geometries.tags()[0])
-
-
-def _mesh_tags(component):
-    """Return stable Java tags for all mesh sequences in a component."""
-    return [str(tag) for tag in component.mesh().tags()]
+from ._annotations import READ, WRITE
+from ._common import fail, jtags, ok, require_model, resolve_component, resolve_geometry
 
 
 def _safe_label(java_node):
-    """Return a usable label without leaking Java replacement characters."""
+    """Return a usable label, or None when COMSOL only returns replacement chars."""
     try:
-        label = java_node.label()
+        label = str(java_node.label())
         if label and "\ufffd" not in label:
-            return str(label)
+            return label
     except Exception:
         pass
     return None
 
 
-def register_mesh_tools(mcp: FastMCP) -> None:
-    """Register mesh tools with the MCP server."""
+def _mesh_tags(component) -> list:
+    """Return the tags of every mesh sequence in a component."""
+    return jtags(component.mesh().tags())
 
-    @mcp.tool()
+
+def mesh_list_core(model, component_name: Optional[str] = None) -> dict:
+    """List the mesh sequences, by tag, across one or all components."""
+    java = model.java
+    entries = []
+    for component_tag in jtags(java.component().tags()):
+        component = java.component(component_tag)
+        if component_name and str(component.tag()) != component_name:
+            continue
+        for mesh_tag in _mesh_tags(component):
+            mesh = component.mesh(mesh_tag)
+            entry = {"tag": str(mesh.tag()), "component": str(component.tag())}
+            label = _safe_label(mesh)
+            if label:
+                entry["label"] = label
+            entries.append(entry)
+
+    if component_name and not any(e["component"] == component_name for e in entries):
+        if java.component(component_name) is None:
+            return fail(
+                f"Component not found: {component_name}. "
+                f"Available: {jtags(java.component().tags())}"
+            )
+    return ok(meshes=entries, count=len(entries))
+
+
+def mesh_create_sequence_core(model, mesh_name: str = "mesh1",
+                              geometry_name: Optional[str] = None,
+                              component_name: Optional[str] = None) -> dict:
+    """Create a mesh sequence bound to a geometry."""
+    try:
+        component = resolve_component(model.java, component_name)
+        geometry_tag = resolve_geometry(component, geometry_name)
+    except ValueError as exc:
+        return fail(str(exc))
+
+    existing = _mesh_tags(component)
+    if mesh_name in existing:
+        return fail(
+            f"Mesh sequence already exists: {mesh_name}.",
+            available_meshes=existing,
+        )
+    try:
+        mesh = component.mesh().create(mesh_name, geometry_tag)
+    except Exception as exc:
+        return fail(f"Failed to create mesh sequence '{mesh_name}': {exc}")
+    return ok(mesh={
+        "tag": str(mesh.tag()),
+        "component": str(component.tag()),
+        "geometry": geometry_tag,
+    })
+
+
+def mesh_create_core(model, mesh_name: Optional[str] = None,
+                     geometry_name: Optional[str] = None,
+                     component_name: Optional[str] = None,
+                     auto_create: bool = True) -> dict:
+    """Run one or all mesh sequences, creating a default one when needed."""
+    try:
+        component = resolve_component(model.java, component_name)
+    except ValueError as exc:
+        return fail(str(exc))
+
+    existing = _mesh_tags(component)
+    created = False
+
+    if mesh_name:
+        targets = [mesh_name]
+        if mesh_name not in existing:
+            if not auto_create:
+                return fail(
+                    f"Mesh sequence not found: {mesh_name}.",
+                    available_meshes=existing,
+                )
+            try:
+                geometry_tag = resolve_geometry(component, geometry_name)
+                component.mesh().create(mesh_name, geometry_tag)
+            except ValueError as exc:
+                return fail(str(exc))
+            created = True
+    elif existing:
+        targets = existing
+    elif auto_create:
+        try:
+            geometry_tag = resolve_geometry(component, geometry_name)
+            component.mesh().create("mesh1", geometry_tag)
+        except ValueError as exc:
+            return fail(str(exc))
+        targets = ["mesh1"]
+        created = True
+    else:
+        return fail(
+            "No mesh sequences defined in the model. Call mesh_create_sequence or "
+            "pass auto_create=True."
+        )
+
+    for target in targets:
+        try:
+            component.mesh(target).run()
+        except Exception as exc:
+            return fail(
+                f"Mesh generation failed for '{target}': {exc}. Check the geometry "
+                "build first (geometry_build), then the size features listed by "
+                "mesh_info."
+            )
+    return ok(
+        meshes=targets,
+        component=str(component.tag()),
+        auto_created=created,
+        message=f"Mesh built: {', '.join(targets)}",
+    )
+
+
+def mesh_info_core(model, mesh_name: Optional[str] = None,
+                   component_name: Optional[str] = None) -> dict:
+    """Report one mesh sequence's features, geometry binding and statistics."""
+    try:
+        component = resolve_component(model.java, component_name)
+    except ValueError as exc:
+        return fail(str(exc))
+
+    available = _mesh_tags(component)
+    if not available:
+        return fail("No mesh sequences in this component. Call mesh_create first.")
+
+    target = mesh_name or available[0]
+    if target not in available:
+        return fail(f"Mesh not found: {target}.", available_meshes=available)
+
+    mesh = component.mesh(target)
+    features = []
+    for feature_tag in jtags(mesh.feature().tags()):
+        feature = mesh.feature(feature_tag)
+        entry = {"tag": str(feature.tag())}
+        try:
+            entry["type"] = str(feature.getType())
+        except Exception:
+            pass
+        label = _safe_label(feature)
+        if label:
+            entry["label"] = label
+        features.append(entry)
+
+    info = {
+        "tag": target,
+        "component": str(component.tag()),
+        "features": features,
+        "feature_count": len(features),
+    }
+    label = _safe_label(mesh)
+    if label:
+        info["label"] = label
+    try:
+        info["geometry"] = str(mesh.geom())
+    except Exception:
+        pass
+    try:
+        info["statistics"] = str(mesh.statistics())
+    except Exception:
+        pass
+    return ok(mesh=info)
+
+
+def register(mcp: FastMCP) -> None:
+    """Register the mesh_* tools."""
+
+    @mcp.tool(annotations=READ)
     def mesh_list(
         component_name: Optional[str] = None,
-        model_name: Optional[str] = None
+        model_name: Optional[str] = None,
     ) -> dict:
-        """
-        List mesh sequences by stable COMSOL Java tag.
+        """List mesh sequences by their COMSOL Java tag.
 
         Args:
-            component_name: Component name (default: all components)
+            component_name: Component tag (default: every component)
             model_name: Model name (default: current model)
 
         Returns:
-            Mesh sequence tags, components, and usable labels
+            Mesh tags with component and label.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return mesh_list_core(model, component_name=component_name)
 
-        try:
-            java_model = model.java
-            components = java_model.component()
-            mesh_items = []
-
-            for component_tag in components.tags():
-                comp = java_model.component(str(component_tag))
-                if component_name and comp.tag() != component_name:
-                    continue
-                for mesh_tag in comp.mesh().tags():
-                    java_mesh = comp.mesh(str(mesh_tag))
-                    item = {
-                        "tag": str(java_mesh.tag()),
-                        "component": str(comp.tag()),
-                    }
-                    label = _safe_label(java_mesh)
-                    if label:
-                        item["label"] = label
-                    mesh_items.append(item)
-
-            if component_name and not any(
-                item["component"] == component_name for item in mesh_items
-            ):
-                _get_component_java(java_model, component_name)
-
-            return {
-                "success": True,
-                "meshes": mesh_items,
-                "count": len(mesh_items),
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to list meshes: {str(e)}"}
-
-    @mcp.tool()
+    @mcp.tool(annotations=WRITE)
     def mesh_create_sequence(
         mesh_name: str = "mesh1",
         geometry_name: Optional[str] = None,
         component_name: Optional[str] = None,
-        model_name: Optional[str] = None
+        model_name: Optional[str] = None,
     ) -> dict:
-        """
-        Create a mesh sequence bound to a geometry.
+        """Create a mesh sequence without running it.
+
+        Use this when size or distribution features must be configured before the
+        mesh is built; otherwise ``mesh_create`` is the shorter path.
 
         Args:
-            mesh_name: Mesh sequence tag (default: "mesh1")
-            geometry_name: Geometry sequence tag (default: first geometry)
-            component_name: Component name (default: first component)
+            mesh_name: Mesh sequence tag (default 'mesh1')
+            geometry_name: Geometry tag (default: first geometry)
+            component_name: Component tag (default: first component)
             model_name: Model name (default: current model)
 
         Returns:
-            Created mesh sequence info
+            Created mesh tag and the geometry it is bound to.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return mesh_create_sequence_core(model, mesh_name=mesh_name,
+                                        geometry_name=geometry_name,
+                                        component_name=component_name)
 
-        try:
-            comp = _get_component_java(model.java, component_name)
-            existing_tags = _mesh_tags(comp)
-            if mesh_name in existing_tags:
-                return {
-                    "success": False,
-                    "error": f"Mesh sequence already exists: {mesh_name}",
-                    "available_meshes": existing_tags,
-                }
-
-            geom_tag = _get_geometry_tag(comp, geometry_name)
-            java_mesh = comp.mesh().create(mesh_name, geom_tag)
-
-            return {
-                "success": True,
-                "mesh": {
-                    "tag": str(java_mesh.tag()),
-                    "component": str(comp.tag()),
-                    "geometry": geom_tag,
-                },
-            }
-        except Exception as e:
-            return {
-                "success": False,
-                "error": f"Failed to create mesh sequence: {str(e)}"
-            }
-
-    @mcp.tool()
+    @mcp.tool(annotations=WRITE)
     def mesh_create(
         mesh_name: Optional[str] = None,
         geometry_name: Optional[str] = None,
         component_name: Optional[str] = None,
         auto_create: bool = True,
-        model_name: Optional[str] = None
+        model_name: Optional[str] = None,
     ) -> dict:
-        """
-        Run one or all mesh sequences, creating a default sequence when needed.
+        """Build a mesh, creating the sequence first when none exists.
 
         Args:
-            mesh_name: Mesh sequence tag (default: all, or "mesh1" when created)
-            geometry_name: Geometry tag used when creating a mesh sequence
-            component_name: Component name (default: first component)
-            auto_create: Create a missing mesh sequence (default: True)
+            mesh_name: Mesh sequence tag (default: every existing sequence, or
+                'mesh1' when one has to be created)
+            geometry_name: Geometry tag used when creating a sequence
+            component_name: Component tag (default: first component)
+            auto_create: Create a missing sequence instead of failing (default True)
             model_name: Model name (default: current model)
 
         Returns:
-            Mesh generation status
+            The meshes that were built.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return mesh_create_core(model, mesh_name=mesh_name,
+                                geometry_name=geometry_name,
+                                component_name=component_name,
+                                auto_create=auto_create)
 
-        try:
-            java_model = model.java
-            comp = _get_component_java(java_model, component_name)
-            mesh_tags = _mesh_tags(comp)
-            created_sequence = False
-
-            if mesh_name:
-                target_tags = [mesh_name]
-                if mesh_name not in mesh_tags:
-                    if not auto_create:
-                        return {
-                            "success": False,
-                            "error": f"Mesh sequence not found: {mesh_name}",
-                            "available_meshes": mesh_tags,
-                        }
-                    geom_tag = _get_geometry_tag(comp, geometry_name)
-                    comp.mesh().create(mesh_name, geom_tag)
-                    created_sequence = True
-            elif mesh_tags:
-                target_tags = mesh_tags
-            elif auto_create:
-                geom_tag = _get_geometry_tag(comp, geometry_name)
-                comp.mesh().create("mesh1", geom_tag)
-                target_tags = ["mesh1"]
-                created_sequence = True
-            else:
-                return {
-                    "success": False,
-                    "error": "No mesh sequences defined in the model.",
-                }
-
-            for target_tag in target_tags:
-                comp.mesh(target_tag).run()
-
-            return {
-                "success": True,
-                "meshes": target_tags,
-                "component": str(comp.tag()),
-                "auto_created": created_sequence,
-                "message": f"Mesh created: {', '.join(target_tags)}",
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to create mesh: {str(e)}"}
-
-    @mcp.tool()
+    @mcp.tool(annotations=READ)
     def mesh_info(
         mesh_name: Optional[str] = None,
         component_name: Optional[str] = None,
-        model_name: Optional[str] = None
+        model_name: Optional[str] = None,
     ) -> dict:
-        """
-        Get mesh information using a stable Java tag.
+        """Report one mesh sequence: its features, geometry binding and statistics.
 
         Args:
-            mesh_name: Mesh sequence tag (default: first mesh)
-            component_name: Component name (default: first component)
+            mesh_name: Mesh tag (default: first mesh)
+            component_name: Component tag (default: first component)
             model_name: Model name (default: current model)
 
         Returns:
-            Mesh tag, component, geometry, and feature information
+            Mesh tag, component, geometry, features and element statistics.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-
-        try:
-            comp = _get_component_java(model.java, component_name)
-            mesh_tags = _mesh_tags(comp)
-            if not mesh_tags:
-                return {"success": False, "error": "No meshes defined in model."}
-
-            target_tag = mesh_name or mesh_tags[0]
-            if target_tag not in mesh_tags:
-                return {
-                    "success": False,
-                    "error": f"Mesh not found: {target_tag}",
-                    "available_meshes": mesh_tags,
-                }
-
-            java_mesh = comp.mesh(target_tag)
-            features = []
-            feature_list = java_mesh.feature()
-            for feature_tag in feature_list.tags():
-                feature = java_mesh.feature(str(feature_tag))
-                feature_info = {"tag": str(feature.tag())}
-                try:
-                    feature_info["type"] = str(feature.getType())
-                except Exception:
-                    pass
-                label = _safe_label(feature)
-                if label:
-                    feature_info["label"] = label
-                features.append(feature_info)
-
-            info = {
-                "tag": target_tag,
-                "component": str(comp.tag()),
-                "features": features,
-                "feature_count": len(features),
-            }
-            label = _safe_label(java_mesh)
-            if label:
-                info["label"] = label
-
-            try:
-                info["geometry"] = str(java_mesh.geom())
-            except Exception:
-                pass
-
-            return {"success": True, "mesh": info}
-        except Exception as e:
-            return {"success": False, "error": f"Failed to get mesh info: {str(e)}"}
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return mesh_info_core(model, mesh_name=mesh_name,
+                              component_name=component_name)

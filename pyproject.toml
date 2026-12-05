@@ -8,6 +8,11 @@ dependencies = [
     "mcp>=1.0.0,<2.0.0",
     "mph>=1.3.0",
     "pydantic>=2.0.0",
+    # numpy and scipy are imported directly by result.py (evaluation reshape and
+    # client-side interpolation); mph pulls them in transitively, but relying on
+    # that is how a version bump silently breaks postprocessing.
+    "numpy>=1.24",
+    "scipy>=1.10",
     "pymupdf>=1.24.0",
     "chromadb>=0.4.0",
     "sentence-transformers>=2.2.0",
@@ -28,3 +33,12 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The tool layers are imported by the tests, and `src` must be importable as a
+# package rather than as a path hack inside each module.
+pythonpath = ["."]
+# Silence the pytest-asyncio deprecation warning; the scope we rely on is
+# function-scoped, matching the tools' per-call state.
+asyncio_default_fixture_loop_scope = "function"

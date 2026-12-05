@@ -1,27 +1,69 @@
-"""MCP Tools for COMSOL operations."""
+"""MCP tools for COMSOL, grouped into the layers of the Model Builder tree.
 
-from .session import register_session_tools
-from .model import register_model_tools
-from .parameters import register_parameter_tools
-from .geometry import register_geometry_tools
-from .physics import register_physics_tools
-from .electrochemistry import register_electrochemistry_tools
-from .mesh import register_mesh_tools
-from .study import register_study_tools
-from .results import register_results_tools
-from .audit import register_audit_tools
-from .modify import register_modify_tools
+`LAYERS` is the single registration list. Its order matches the order a model is
+built, so reading it top to bottom is reading the modelling workflow:
+
+    session    the COMSOL process itself            (not part of the tree)
+    model      the .mph document                    (not part of the tree)
+    global     Global Definitions — parameters, functions
+    geometry   Component ▸ Geometry
+    material   Component ▸ Materials
+    physics    Component ▸ Physics / Multiphysics
+    mesh       Component ▸ Mesh
+    study      Study — steps, parametric sweep, solver configurations
+    result     Results — data sets, derived values, plots, export
+    catalog    offline reference data               (not part of the tree)
+    audit      whole-tree introspection             (not part of the tree)
+    docs       embedded documentation               (not part of the tree)
+
+A tool name is ``<layer>_<object>_<action>``. The layer segment is a Model Builder
+branch, never a topic: heat transfer, acoustics, PDE and electrochemistry are
+values of ``physics_type``, not name segments.
+"""
+
+from . import (
+    audit,
+    catalog,
+    geometry,
+    global_defs,
+    material,
+    mesh,
+    model,
+    physics,
+    result,
+    session,
+    study,
+)
+from ..knowledge import embedded
 
 __all__ = [
-    "register_session_tools",
-    "register_model_tools",
-    "register_parameter_tools",
-    "register_geometry_tools",
-    "register_physics_tools",
-    "register_electrochemistry_tools",
-    "register_mesh_tools",
-    "register_study_tools",
-    "register_results_tools",
-    "register_audit_tools",
-    "register_modify_tools",
+    "LAYERS",
+    "audit",
+    "catalog",
+    "embedded",
+    "geometry",
+    "global_defs",
+    "material",
+    "mesh",
+    "model",
+    "physics",
+    "result",
+    "session",
+    "study",
+]
+
+# Registration order is also the reading order of a modelling session.
+LAYERS = [
+    session.register,
+    model.register,
+    global_defs.register,
+    geometry.register,
+    material.register,
+    physics.register,
+    mesh.register,
+    study.register,
+    result.register,
+    catalog.register,
+    audit.register,
+    embedded.register_knowledge_tools,
 ]

@@ -27,9 +27,9 @@ For static electric fields and capacitance calculations.
 
 **Example:**
 ```
-physics_add_electrostatics()
-physics_configure_boundary("Electrostatics", "Ground", [1])
-physics_configure_boundary("Electrostatics", "ElectricPotential", [2], {"V0": "10[V]"})
+physics_add(physics_type="Electrostatics")
+physics_boundary_create("Electrostatics", "Ground", [1])
+physics_boundary_create("Electrostatics", "ElectricPotential", [2], {"V0": "10[V]"})
 ```
 
 **Useful Expressions:**
@@ -74,9 +74,9 @@ For stress, strain, and deformation analysis.
 
 **Example:**
 ```
-physics_add_solid_mechanics()
-physics_configure_boundary("Solid Mechanics", "Fixed", [1])
-physics_configure_boundary("Solid Mechanics", "BoundaryLoad", [2], {"F_total": "1000[N]"})
+physics_add(physics_type="SolidMechanics")
+physics_boundary_create("Solid Mechanics", "Fixed", [1])
+physics_boundary_create("Solid Mechanics", "BoundaryLoad", [2], {"F_total": "1000[N]"})
 ```
 
 **Useful Expressions:**
@@ -107,9 +107,9 @@ For temperature distribution and thermal analysis.
 
 **Example:**
 ```
-physics_add_heat_transfer()
-physics_configure_boundary("Heat Transfer", "Temperature", [1], {"T0": "300[K]"})
-physics_configure_boundary("Heat Transfer", "ConvectiveHeatFlux", [2], {"h": "10[W/(m^2*K)]", "Text": "293[K]"})
+physics_add(physics_type="HeatTransfer")
+physics_boundary_create("Heat Transfer", "Temperature", [1], {"T0": "300[K]"})
+physics_boundary_create("Heat Transfer", "ConvectiveHeatFlux", [2], {"h": "10[W/(m^2*K)]", "Text": "293[K]"})
 ```
 
 **Useful Expressions:**
@@ -139,9 +139,9 @@ For incompressible fluid flow at low Reynolds numbers.
 
 **Example:**
 ```
-physics_add_laminar_flow()
-physics_configure_boundary("Laminar Flow", "Inlet", [1], {"U0": "1[m/s]"})
-physics_configure_boundary("Laminar Flow", "Outlet", [2], {"p0": "0[Pa]"})
+physics_add(physics_type="LaminarFlow")
+physics_boundary_create("Laminar Flow", "Inlet", [1], {"U0": "1[m/s]"})
+physics_boundary_create("Laminar Flow", "Outlet", [2], {"p0": "0[Pa]"})
 ```
 
 **Useful Expressions:**
@@ -164,17 +164,17 @@ For frequency-domain propagation of pressure waves in fluids.
 
 **Add the Interface:**
 ```
-physics_add_pressure_acoustics(
+physics_add(physics_type="PressureAcoustics", 
     physics_tag="acpr",
     domain_selection=[1]
 )
 ```
 
-Use `physics_add_acoustics` when an installed Acoustics Module interface does
+Use `physics_add` when an installed Acoustics Module interface does
 not have a dedicated MCP tool. Pass the exact COMSOL Java API physics type:
 
 ```
-physics_add_acoustics(
+physics_add(
     physics_type="ThermoacousticsSinglePhysics",
     physics_tag="ta"
 )
@@ -195,13 +195,13 @@ Availability depends on the installed COMSOL products, licenses, and version.
 | `PlaneWaveRadiation` | Plane-wave radiation boundary | None |
 | `SphericalWaveRadiation` | Spherical-wave radiation boundary | None |
 
-Use `physics_get_acoustic_boundary_conditions` to retrieve this reference
+Use `catalog_features` to retrieve this reference
 programmatically. Version-specific feature types can still be passed through
 the specialized configuration tools.
 
 **Configure One Boundary:**
 ```
-physics_configure_acoustic_boundary(
+physics_boundary_create(
     physics_name="acpr",
     boundary_condition="Impedance",
     selection_name="duct_outlet",
@@ -214,7 +214,7 @@ Alternatively, provide `boundary_selection=[3]` with explicit entity numbers.
 
 **Configure Multiple Boundaries:**
 ```
-physics_setup_acoustic_boundaries(
+physics_boundary_create(
     physics_name="acpr",
     boundary_conditions=[
         {
@@ -254,7 +254,7 @@ For equations expressed using mass, damping, diffusion, convection, absorption,
 and source coefficients.
 
 ```
-physics_add_coefficient_form_pde(
+physics_add(physics_type="CoefficientFormPDE", 
     dependent_variables=["u"],
     equation_properties={
         "c": "1",
@@ -275,7 +275,7 @@ Common equation properties are `c`, `a`, `f`, `da`, `ea`, `al`, `be`, and
 For equations defined by a conservative flux and source terms.
 
 ```
-physics_add_general_form_pde(
+physics_add(physics_type="GeneralFormPDE", 
     dependent_variables=["u"],
     equation_properties={
         "Ga": "-D*grad(u)",
@@ -294,7 +294,7 @@ Common equation properties are `Ga`, `f`, `da`, and `ea`.
 For equations specified directly as weak expressions.
 
 ```
-physics_add_weak_form_pde(
+physics_add(physics_type="WeakFormPDE", 
     dependent_variables=["u"],
     equation_properties={"weak": "test(u)*(source-u)"},
     physics_tag="w"
@@ -315,12 +315,12 @@ The common equation property is `weak`.
 
 The aliases `dirichlet`, `flux`, `neumann`, `zero_flux`, `no_flux`, `wall`,
 `weak`, and `periodic` are accepted by the PDE boundary tools. Use
-`physics_get_pde_boundary_conditions` to retrieve the current feature,
+`catalog_features` to retrieve the current feature,
 property, and alias reference.
 
 **Configure PDE Boundaries:**
 ```
-physics_setup_pde_boundaries(
+physics_boundary_create(
     physics_name="c",
     boundary_conditions=[
         {
@@ -358,9 +358,9 @@ Couples Heat Transfer and Solid Mechanics for thermal expansion.
 
 **Example:**
 ```
-physics_add_heat_transfer()
-physics_add_solid_mechanics()
-multiphysics_add("ThermalStress", ["Heat Transfer", "Solid Mechanics"])
+physics_add(physics_type="HeatTransfer")
+physics_add(physics_type="SolidMechanics")
+physics_coupling_add("ThermalStress", ["Heat Transfer", "Solid Mechanics"])
 ```
 
 ### Joule Heating (jh)
@@ -374,8 +374,8 @@ Couples Electric Currents and Heat Transfer for resistive heating.
 **Example:**
 ```
 physics_add("ElectricCurrents")
-physics_add_heat_transfer()
-multiphysics_add("JouleHeating", ["Electric Currents", "Heat Transfer"])
+physics_add(physics_type="HeatTransfer")
+physics_coupling_add("JouleHeating", ["Electric Currents", "Heat Transfer"])
 ```
 
 ### Fluid-Structure Interaction (fsi)
@@ -388,9 +388,9 @@ Couples Fluid Flow and Solid Mechanics.
 
 **Example:**
 ```
-physics_add_laminar_flow()
-physics_add_solid_mechanics()
-multiphysics_add("FluidStructureInteraction", ["Laminar Flow", "Solid Mechanics"])
+physics_add(physics_type="LaminarFlow")
+physics_add(physics_type="SolidMechanics")
+physics_coupling_add("FluidStructureInteraction", ["Laminar Flow", "Solid Mechanics"])
 ```
 
 ## Materials

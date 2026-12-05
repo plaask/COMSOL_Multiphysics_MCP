@@ -1,359 +1,551 @@
-"""Study and solving tools for COMSOL MCP Server."""
+"""Study: study steps, parametric sweeps, solving and solver configurations.
 
-from typing import Optional
+The whole solve lifecycle sits in one layer because it is one Model Builder
+branch: Study ▸ Step, Study ▸ Parametric Sweep, Study ▸ Solver Configurations.
+Splitting "solve" from "solver" would put two thirds of a single branch in two
+namespaces and make "which tool runs the solve" ambiguous.
+
+A parametric sweep is created here, not with the parameters: the sweep is a study
+feature, so ``study_sweep_setup`` creates a ``Parametric`` node under the study and
+fills its ``pname`` / ``plistarr`` properties.
+"""
+
+from __future__ import annotations
+
+from typing import Optional, Sequence, Union
+
 from mcp.server.fastmcp import FastMCP
 
-from .session import session_manager
+from ._annotations import DESTROY, READ, WRITE
+from ._common import (
+    apply_properties,
+    dump_node,
+    fail,
+    jtags,
+    ok,
+    readback,
+    require_model,
+    resolve_feature_path,
+    unique_tag,
+    walk_features,
+)
 from ..async_handler.solver import async_solver
 
+# Study step types verified against the offline catalog's `study` layer. The tags
+# are COMSOL's conventional ones, not part of the type name.
+STEP_TYPES = {
+    "stationary": ("stat", "Stationary"),
+    "time dependent": ("time", "Transient"),
+    "timedependent": ("time", "Transient"),
+    "transient": ("time", "Transient"),
+    "eigenfrequency": ("eig", "Eigenfrequency"),
+    "frequency": ("freq", "Frequency"),
+}
 
-def register_study_tools(mcp: FastMCP) -> None:
-    """Register study and solving tools with the MCP server."""
-    
-    @mcp.tool()
+
+def resolve_step_type(study_type: str) -> Optional[tuple[str, str]]:
+    """Map a user-facing study type to ``(step_tag, step_type)``."""
+    return STEP_TYPES.get(study_type.strip().lower().replace("_", " "))
+
+
+# ---------------------------------------------------------------------------
+# Studies
+# ---------------------------------------------------------------------------
+
+def study_list_core(model) -> dict:
+    """List the studies with their step tags."""
+    try:
+        names = model.studies()
+    except Exception as exc:
+        return fail(f"Failed to list studies: {exc}")
+
+    entries = []
+    for name in names:
+        entry = {"name": name}
+        try:
+            node = model / "studies" / name
+            entry["steps"] = [child.name() for child in node.children()]
+        except Exception:
+            pass
+        entries.append(entry)
+    return ok(studies=entries, count=len(entries))
+
+
+def study_create_core(model, study_type: str = "Stationary",
+                      study_name: Optional[str] = None,
+                      step_properties: Optional[dict] = None) -> dict:
+    """Create a study with one solution step."""
+    resolved = resolve_step_type(study_type)
+    if resolved is None:
+        return fail(
+            f"Unknown study type: {study_type}. Use one of: "
+            f"{sorted({key.title() for key in STEP_TYPES})}. "
+            'Call catalog_layer("study") for the full type list on this install.'
+        )
+    step_tag, step_type = resolved
+
+    java = model.java
+    tag = study_name or unique_tag(java.study(), "std")
+    try:
+        study = java.study().create(tag)
+        # The label must equal the tag: MPh resolves model/"studies"/<name>
+        # against the label, not the tag.
+        study.label(tag)
+        step = study.create(step_tag, step_type)
+    except Exception as exc:
+        return fail(f"Failed to create study '{tag}': {exc}")
+
+    failures = {}
+    if step_properties:
+        for name, value in step_properties.items():
+            try:
+                step.set(name, value)
+            except Exception as exc:
+                failures[name] = str(exc)[:120]
+
+    result = ok(study=tag, step={"tag": step_tag, "type": step_type})
+    if failures:
+        result["success"] = False
+        result["property_errors"] = failures
+        result["note"] = (
+            "The study exists but some step properties were rejected. "
+            f'Call catalog_properties("study", "{step_type}") for valid names.'
+        )
+    return result
+
+
+def study_sweep_setup_core(model, study_name: str, parameter_name: str,
+                           values: Sequence[Union[str, float]],
+                           sweep_type: str = "sparse") -> dict:
+    """Add a Parametric sweep node to an existing study."""
+    java = model.java
+    available = jtags(java.study().tags())
+    if study_name not in available:
+        return fail(f"Study not found: {study_name}. Available: {available}")
+
+    study = java.study(study_name)
+    tag = unique_tag(study, "param")
+    try:
+        # 'Parametric' is the study-feature type; tags are conventional.
+        node = study.create(tag, "Parametric")
+    except Exception as exc:
+        return fail(
+            f"Failed to create a Parametric sweep in study '{study_name}': {exc}. "
+            'catalog_layer("study") lists the valid study feature types.'
+        )
+
+    plist = [str(value) for value in values]
+    failures = {}
+    for name, value in (
+        ("sweeptype", sweep_type),
+        ("pname", [parameter_name]),
+        ("plistarr", plist),
+    ):
+        try:
+            node.set(name, value)
+        except Exception as exc:
+            failures[name] = str(exc)
+
+    result = ok(
+        study=study_name,
+        sweep_tag=tag,
+        parameter=parameter_name,
+        values=plist,
+        sweep_type=sweep_type,
+    )
+    if failures:
+        result["success"] = False
+        result["property_errors"] = failures
+        result["note"] = (
+            'Call catalog_properties("study", "Parametric") for the property '
+            "names this COMSOL version accepts."
+        )
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Solving
+# ---------------------------------------------------------------------------
+
+def study_solve_core(model, study_name: Optional[str] = None,
+                     wait: bool = True) -> dict:
+    """Solve synchronously, or hand off to the background solver."""
+    if async_solver.is_running:
+        return fail(
+            "Another solve is already running. Call study_progress to check it, "
+            "or study_cancel to stop it."
+        )
+    if wait:
+        try:
+            model.solve(study_name)
+        except Exception as exc:
+            return fail(
+                f"Solve failed: {exc}. Run audit_model to check the physics setup, "
+                "verify the mesh built (mesh_info), and confirm the study step "
+                "type matches the physics."
+            )
+        return ok(study=study_name, message="Solving completed.")
+
+    if async_solver.start_solve(model, study_name):
+        return ok(
+            study=study_name,
+            message="Solving started in the background. Poll study_progress.",
+            async_=True,
+        )
+    return fail("Failed to start the background solver.")
+
+
+def study_solve_async_core(model, study_name: Optional[str] = None) -> dict:
+    """Start a background solve."""
+    if async_solver.is_running:
+        return fail(
+            "Another solve is already running.",
+            current_progress=async_solver.get_progress(),
+        )
+    if async_solver.start_solve(model, study_name):
+        return ok(study=study_name, model=model.name(),
+                  message="Solving started in the background.")
+    return fail("Failed to start the background solver.")
+
+
+# ---------------------------------------------------------------------------
+# Solver configurations (Study ▸ Solver Configurations)
+# ---------------------------------------------------------------------------
+
+def _resolve_solution(model, solution_tag: str):
+    """Return ``(solution_node, error)``."""
+    java = model.java
+    available = jtags(java.sol().tags())
+    if solution_tag not in available:
+        return None, fail(
+            f"Solver configuration not found: {solution_tag}. Available: {available}"
+        )
+    return java.sol(solution_tag), None
+
+
+def solver_list_core(model, solution_tag: str) -> dict:
+    """Dump the solver tree of one configuration."""
+    node, error = _resolve_solution(model, solution_tag)
+    if error:
+        return error
+    errors: list = []
+    data = dump_node(node, "solution", with_selection=False)
+    data["features"] = walk_features(node, errors)
+    result = ok(solution=solution_tag, tree=data)
+    if errors:
+        result["read_errors"] = errors
+    return result
+
+
+def solver_set_core(model, solution_tag: str, feature_path: str,
+                    properties: dict) -> dict:
+    """Set properties on a solver-tree feature."""
+    node, error = _resolve_solution(model, solution_tag)
+    if error:
+        return error
+    target, _, _, error = resolve_feature_path(node, feature_path)
+    if error:
+        return error
+
+    report = apply_properties(target, properties)
+    report["success"] = not report["failed"]
+    report["path"] = f"{solution_tag}/{feature_path}"
+    if report["failed"]:
+        report["property_errors"] = report["failed"]
+    values = readback(target, report["applied"])
+    if values:
+        report["readback"] = values
+    return report
+
+
+def solver_toggle_core(model, solution_tag: str, feature_path: str,
+                       enabled: bool) -> dict:
+    """Enable or disable a solver-tree feature."""
+    node, error = _resolve_solution(model, solution_tag)
+    if error:
+        return error
+    target, _, _, error = resolve_feature_path(node, feature_path)
+    if error:
+        return error
+    try:
+        target.active(bool(enabled))
+        return ok(path=f"{solution_tag}/{feature_path}",
+                  active=bool(target.isActive()))
+    except Exception as exc:
+        return fail(f"Failed to toggle '{feature_path}': {exc}")
+
+
+def solutions_list_core(model) -> dict:
+    """List the solver configurations, which hold each computed solution."""
+    try:
+        solutions = model.solutions()
+    except Exception as exc:
+        return fail(f"Failed to list solutions: {exc}")
+    return ok(solutions=solutions, count=len(solutions))
+
+
+# ---------------------------------------------------------------------------
+# Registration
+# ---------------------------------------------------------------------------
+
+def register(mcp: FastMCP) -> None:
+    """Register the study_* tools."""
+
+    @mcp.tool(annotations=READ)
     def study_list(model_name: Optional[str] = None) -> dict:
-        """
-        List all studies in a model.
+        """List the studies in a model, with their step tags.
 
         Args:
             model_name: Model name (default: current model)
 
         Returns:
-            List of study names with their types
+            Studies with their step tags.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return study_list_core(model)
 
-        try:
-            studies = model.studies()
-
-            study_info = []
-            for study_name in studies:
-                info = {"name": study_name}
-                try:
-                    study_node = model / "studies" / study_name
-                    children = [child.name() for child in study_node.children()]
-                    info["steps"] = children
-                except Exception:
-                    pass
-                study_info.append(info)
-
-            return {
-                "success": True,
-                "studies": study_info,
-                "count": len(study_info),
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to list studies: {str(e)}"}
-
-    @mcp.tool()
+    @mcp.tool(annotations=WRITE)
     def study_create(
         study_type: str = "Stationary",
         study_name: Optional[str] = None,
         step_properties: Optional[dict] = None,
-        model_name: Optional[str] = None
+        model_name: Optional[str] = None,
     ) -> dict:
-        """
-        Create a new study in the model.
-
-        Common study types:
-        - "Stationary": Stationary study (most common for electrostatics, structural)
-        - "TimeDependent": Time-dependent study
-        - "Eigenfrequency": Eigenfrequency analysis
-        - "Frequency": Frequency domain study
-        - "Perturbation": Perturbation study
+        """Create a study together with its solution step.
 
         Args:
-            study_type: Type of study to create
-            study_name: Optional name/tag for the study
-            step_properties: Optional properties set on the study step,
-                e.g. {"tlist": "range(0,60[s],3600[s])"} for TimeDependent output
-                times, or {"freq": "..."} for Frequency studies
+            study_type: Stationary, TimeDependent (or Transient), Eigenfrequency,
+                or Frequency
+            study_name: Study tag (auto-generated when omitted)
+            step_properties: Properties set on the study step, e.g.
+                ``{"tlist": "range(0,60[s],3600[s])"}`` for a transient study or
+                ``{"freq": "range(1[kHz],1[kHz],10[kHz])"}`` for frequency domain
             model_name: Model name (default: current model)
 
         Returns:
-            Created study info
+            Created study and step.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return study_create_core(model, study_type=study_type,
+                                 study_name=study_name,
+                                 step_properties=step_properties)
 
-        try:
-            jm = model.java
-            existing_studies = jm.study().size()
-            study_tag = study_name or f"std{existing_studies + 1}"
+    @mcp.tool(annotations=WRITE)
+    def study_sweep_setup(
+        study_name: str,
+        parameter_name: str,
+        values: Sequence[Union[str, float]],
+        sweep_type: str = "sparse",
+        model_name: Optional[str] = None,
+    ) -> dict:
+        """Add a Parametric Sweep to an existing study.
 
-            # COMSOL Java API: study.create(tag, <full step type name>).
-            # "Stationary"/"Transient" etc. are the feature type names; the
-            # short forms ("stat", "time", ...) are conventional tags.
-            STEP_TYPES = {
-                "Stationary": ("stat", "Stationary"),
-                "stat": ("stat", "Stationary"),
-                "TimeDependent": ("time", "Transient"),
-                "Transient": ("time", "Transient"),
-                "time": ("time", "Transient"),
-                "Eigenfrequency": ("eig", "Eigenfrequency"),
-                "eig": ("eig", "Eigenfrequency"),
-                "Frequency": ("freq", "Frequency"),
-                "freq": ("freq", "Frequency"),
-            }
-            if study_type not in STEP_TYPES:
-                return {
-                    "success": False,
-                    "error": (
-                        f"Unknown study type: {study_type}. Use one of: "
-                        + ", ".join(sorted(set(STEP_TYPES)))
-                    ),
-                }
-            step_tag, step_type = STEP_TYPES[study_type]
+        This is a Study ▸ Parametric Sweep feature, not a parameter edit: it
+        creates the sweep node that re-solves the study once per value. Define the
+        parameter first with ``global_parameter_set``.
 
-            study = jm.study().create(study_tag)
-            # keep the display label equal to the tag so name-based lookups
-            # (MPh resolves model/studies/<name> by label) succeed
-            study.label(study_tag)
-            step = study.create(step_tag, step_type)
+        After solving, ``result_outer_values`` returns the swept values and the
+        ``outer`` argument of ``result_evaluate`` selects one case.
 
-            property_failures = {}
-            if step_properties:
-                for prop_name, prop_value in step_properties.items():
-                    try:
-                        step.set(prop_name, prop_value)
-                    except Exception as e:
-                        property_failures[prop_name] = str(e)[:120]
+        Args:
+            study_name: Study to attach the sweep to
+            parameter_name: Parameter to sweep, e.g. 'U0'
+            values: Values to sweep through; strings may carry units
+            sweep_type: 'sparse' (default) or 'all' for a combinatorial sweep
+            model_name: Model name (default: current model)
 
-            return {
-                "success": not property_failures,
-                "study": study_tag,
-                "type": study_type,
-                "step_type": step_type,
-                "step_properties": step_properties or {},
-                "property_errors": property_failures or None,
-                "model": model.name(),
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to create study: {str(e)}"}
-    
-    @mcp.tool()
+        Returns:
+            Created sweep node with its property readback.
+        """
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return study_sweep_setup_core(
+            model, study_name, parameter_name, values, sweep_type=sweep_type
+        )
+
+    @mcp.tool(annotations=WRITE)
     def study_solve(
         study_name: Optional[str] = None,
         model_name: Optional[str] = None,
         wait: bool = True,
-        timeout: Optional[float] = None
     ) -> dict:
-        """
-        Solve a study (synchronous by default).
-        
+        """Solve a study.
+
         Args:
-            study_name: Study to solve (None for all studies)
+            study_name: Study to solve (omit to solve all studies)
             model_name: Model name (default: current model)
-            wait: If True, wait for completion; if False, return immediately
-            timeout: Maximum wait time in seconds (only used if wait=True)
-        
+            wait: Block until the solve finishes (default True). False hands the
+                solve to the background solver — poll with ``study_progress``.
+
         Returns:
-            Solution status, or error message
+            Solve status.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
-        if async_solver.is_running:
-            return {
-                "success": False,
-                "error": "Another solving operation is in progress. Use study_get_progress to check status."
-            }
-        
-        try:
-            if wait:
-                model.solve(study_name)
-                return {
-                    "success": True,
-                    "study": study_name,
-                    "message": "Solving completed.",
-                }
-            else:
-                started = async_solver.start_solve(model, study_name)
-                if started:
-                    return {
-                        "success": True,
-                        "study": study_name,
-                        "message": "Solving started in background. Use study_get_progress to monitor.",
-                        "async": True,
-                    }
-                else:
-                    return {
-                        "success": False,
-                        "error": "Failed to start async solver."
-                    }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to solve: {str(e)}"}
-    
-    @mcp.tool()
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return study_solve_core(model, study_name=study_name, wait=wait)
+
+    @mcp.tool(annotations=WRITE)
     def study_solve_async(
         study_name: Optional[str] = None,
-        model_name: Optional[str] = None
+        model_name: Optional[str] = None,
     ) -> dict:
-        """
-        Start solving a study in the background (asynchronous).
-        
-        Use study_get_progress to monitor progress and study_cancel to stop.
-        
+        """Start a background solve.
+
+        Use this for long solves: the call returns immediately and the solver
+        thread reports through ``study_progress``. ``study_cancel`` requests a
+        stop, which takes effect at the next solver checkpoint.
+
         Args:
-            study_name: Study to solve (None for all studies)
+            study_name: Study to solve (omit to solve all studies)
             model_name: Model name (default: current model)
-        
+
         Returns:
-            Confirmation that solving started, or error message
+            Confirmation that the solve started.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
-        if async_solver.is_running:
-            progress = async_solver.get_progress()
-            return {
-                "success": False,
-                "error": "Another solving operation is already in progress.",
-                "current_progress": progress,
-            }
-        
-        try:
-            started = async_solver.start_solve(model, study_name)
-            if started:
-                return {
-                    "success": True,
-                    "study": study_name,
-                    "model": model.name(),
-                    "message": "Solving started in background.",
-                }
-            else:
-                return {
-                    "success": False,
-                    "error": "Failed to start async solver."
-                }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to start solving: {str(e)}"}
-    
-    @mcp.tool()
-    def study_get_progress() -> dict:
-        """
-        Get the progress of the current solving operation.
-        
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return study_solve_async_core(model, study_name=study_name)
+
+    @mcp.tool(annotations=READ)
+    def study_progress() -> dict:
+        """Report the background solver's status.
+
         Returns:
-            Progress information including status, percentage, and elapsed time
+            Status, percentage, message, elapsed seconds and any error.
         """
-        progress = async_solver.get_progress()
-        return {
-            "success": True,
-            "progress": progress,
-        }
-    
-    @mcp.tool()
+        return ok(progress=async_solver.get_progress())
+
+    @mcp.tool(annotations=DESTROY)
     def study_cancel() -> dict:
-        """
-        Cancel the current solving operation.
-        
-        Note: The solver may take a moment to respond to cancellation.
-        
+        """Request cancellation of the running solve.
+
+        The flag is checked at solver checkpoints, so COMSOL may keep working for
+        a while; full cancellation depends on the version and solver type.
+
         Returns:
-            Cancellation status
+            Whether a cancellation was requested.
         """
         if async_solver.cancel():
-            return {
-                "success": True,
-                "message": "Cancellation requested. Solver will stop at next checkpoint.",
-            }
-        return {
-            "success": False,
-            "message": "No solving operation in progress.",
-        }
-    
-    @mcp.tool()
+            return ok(
+                message="Cancellation requested. The solver stops at its next "
+                        "checkpoint."
+            )
+        return fail("No solve is running, so there is nothing to cancel.")
+
+    @mcp.tool(annotations=WRITE)
     def study_wait(timeout: Optional[float] = None) -> dict:
-        """
-        Wait for the current solving operation to complete.
-        
+        """Wait for the background solve to finish.
+
         Args:
-            timeout: Maximum time to wait in seconds (None for indefinite)
-        
+            timeout: Maximum seconds to wait (default: wait indefinitely)
+
         Returns:
-            Final progress status
+            Whether it completed, plus the final progress record.
         """
         completed = async_solver.wait(timeout=timeout)
-        progress = async_solver.get_progress()
-        
-        return {
-            "success": True,
-            "completed": completed,
-            "progress": progress,
-        }
-    
-    @mcp.tool()
-    def solutions_list(model_name: Optional[str] = None) -> dict:
+        result = ok(completed=completed, progress=async_solver.get_progress())
+        if not completed:
+            result["success"] = False
+            result["error"] = (
+                f"The solve did not finish within {timeout} s. It is still "
+                "running; call study_progress to check it."
+            )
+        return result
+
+    @mcp.tool(annotations=READ)
+    def study_solver_list(
+        solution_tag: str,
+        model_name: Optional[str] = None,
+    ) -> dict:
+        """Dump the solver configuration tree of one solution.
+
+        Shows time stepping, tolerances, linear solvers and continuation chains
+        with all their properties. Read-only; the same data appears under
+        ``solvers`` in ``audit_model``.
+
+        Args:
+            solution_tag: Solver configuration tag, e.g. 'sol1'
+            model_name: Model name (default: current model)
+
+        Returns:
+            Recursive solver feature tree.
         """
-        List all solutions in a model.
-        
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return solver_list_core(model, solution_tag)
+
+    @mcp.tool(annotations=WRITE)
+    def study_solver_set(
+        solution_tag: str,
+        feature_path: str,
+        properties: dict,
+        model_name: Optional[str] = None,
+    ) -> dict:
+        """Set properties on a solver-tree feature.
+
+        For example the time-step list and tolerances of ``sol1/t1``. Applied
+        values are read back. Keep a saved version before changing solver
+        settings: a bad solver configuration is hard to diagnose after the fact.
+
+        Args:
+            solution_tag: Solver configuration tag, e.g. 'sol1'
+            feature_path: Feature path ('t1' or nested 't1/direct1')
+            properties: ``{property: value}`` dict
+            model_name: Model name (default: current model)
+
+        Returns:
+            applied/failed lists plus readback values.
+        """
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return solver_set_core(model, solution_tag, feature_path, properties)
+
+    @mcp.tool(annotations=WRITE)
+    def study_solver_toggle(
+        solution_tag: str,
+        feature_path: str,
+        enabled: bool,
+        model_name: Optional[str] = None,
+    ) -> dict:
+        """Enable or disable a solver-tree feature.
+
+        Args:
+            solution_tag: Solver configuration tag, e.g. 'sol1'
+            feature_path: Feature path
+            enabled: True to enable, False to disable
+            model_name: Model name (default: current model)
+
+        Returns:
+            The new active state.
+        """
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return solver_toggle_core(model, solution_tag, feature_path, enabled)
+
+    @mcp.tool(annotations=READ)
+    def study_solutions(model_name: Optional[str] = None) -> dict:
+        """List the solver configurations, one per computed solution.
+
+        Solver Configurations live under Study in the Model Builder, which is why
+        this tool is here and not in the results layer.
+
         Args:
             model_name: Model name (default: current model)
-        
+
         Returns:
-            List of solution configurations
+            Solver configuration tags.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
-        try:
-            solutions = model.solutions()
-            return {
-                "success": True,
-                "solutions": solutions,
-                "count": len(solutions),
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to list solutions: {str(e)}"}
-    
-    @mcp.tool()
-    def datasets_list(model_name: Optional[str] = None) -> dict:
-        """
-        List all datasets in a model.
-        
-        Datasets represent solution data that can be evaluated or visualized.
-        
-        Args:
-            model_name: Model name (default: current model)
-        
-        Returns:
-            List of dataset names
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
-        try:
-            datasets = model.datasets()
-            return {
-                "success": True,
-                "datasets": datasets,
-                "count": len(datasets),
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to list datasets: {str(e)}"}
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return solutions_list_core(model)

@@ -1,448 +1,382 @@
-"""Model management tools for COMSOL MCP Server."""
+"""Model: the .mph document and its components.
 
-from typing import Optional
+This layer is the file and the top of the Model Builder tree — load, create, save,
+clone, inspect, plus the components that everything else hangs off. It is not part
+of the physics tree: parameters and functions live under ``global_``, everything
+inside a component lives under ``geometry_`` / ``material_`` / ``physics_`` /
+``mesh_``.
+
+``model_inspect`` returns branch names only. Use ``audit_model`` when you need
+properties, selections and nested features.
+"""
+
+from __future__ import annotations
+
 from pathlib import Path
-from mcp.server.fastmcp import FastMCP
-import mph
+from typing import Optional
 
+import mph
+from mcp.server.fastmcp import FastMCP
+
+from ._annotations import DESTROY, READ, WRITE, WRITE_IDEMPOTENT
+from ._common import fail, jtags, ok, require_model
 from .session import session_manager
 from ..utils.versioning import (
-    generate_version_path, 
     generate_latest_path,
+    generate_version_path,
     parse_version_info,
-    list_model_versions,
-    get_model_directory,
-    MODELS_BASE_DIR
 )
 
 
-def register_model_tools(mcp: FastMCP) -> None:
-    """Register model management tools with the MCP server."""
-    
-    @mcp.tool()
+def _require_client():
+    """Return ``(client, error)``."""
+    if not session_manager.is_connected:
+        return None, fail(
+            "No active COMSOL session. Call session_start or session_connect first."
+        )
+    client = session_manager.client
+    if client is None:
+        return None, fail("The COMSOL client is not available; restart the session.")
+    return client, None
+
+
+def register(mcp: FastMCP) -> None:
+    """Register the model_* tools."""
+
+    @mcp.tool(annotations=WRITE)
     def model_load(file_path: str, set_current: bool = True) -> dict:
-        """
-        Load a COMSOL model from a .mph file.
-        
+        """Load a COMSOL model from a .mph file.
+
         Args:
-            file_path: Absolute or relative path to the .mph model file
-            set_current: Whether to set this as the current active model (default: True)
-        
+            file_path: Absolute or relative path to the .mph file
+            set_current: Make the loaded model current (default True)
+
         Returns:
-            Model info including name, file path, and version, or error message
+            Model name, absolute path and COMSOL version.
         """
-        if not session_manager.is_connected:
-            return {"success": False, "error": "No active COMSOL session. Start with comsol_start first."}
-        
-        client = session_manager.client
-        if client is None:
-            return {"success": False, "error": "Client not available."}
-        
+        client, error = _require_client()
+        if error:
+            return error
+
+        path = Path(file_path)
+        if not path.exists():
+            return fail(f"File not found: {file_path}")
+        if path.suffix.lower() != ".mph":
+            return fail(f"Not a .mph file: {file_path}")
+
         try:
-            path = Path(file_path)
-            if not path.exists():
-                return {"success": False, "error": f"File not found: {file_path}"}
-            if not path.suffix.lower() == ".mph":
-                return {"success": False, "error": f"File must be a .mph file: {file_path}"}
-            
             model = client.load(str(path.absolute()))
-            name = session_manager.add_model(model)
-            
-            if set_current:
-                session_manager.set_current_model(name)
-            
-            version_info = parse_version_info(name)
-            
-            return {
-                "success": True,
-                "model": {
-                    "name": name,
-                    "file": str(path.absolute()),
-                    "comsol_version": model.version(),
-                    "is_versioned": version_info is not None,
-                    "version_info": version_info,
-                }
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to load model: {str(e)}"}
-    
-    @mcp.tool()
-    def model_create(name: Optional[str] = None, set_current: bool = True) -> dict:
-        """
-        Create a new empty COMSOL model.
-        
+        except Exception as exc:
+            return fail(
+                f"Failed to load {file_path}: {exc}. The file may be corrupt, "
+                "or built by a newer COMSOL version than the running session."
+            )
+
+        name = session_manager.add_model(model)
+        if set_current:
+            session_manager.set_current_model(name)
+
+        return ok(model={
+            "name": name,
+            "file": str(path.absolute()),
+            "comsol_version": model.version(),
+            "is_versioned": parse_version_info(name) is not None,
+            "version_info": parse_version_info(name),
+        })
+
+    @mcp.tool(annotations=WRITE)
+    def model_create(name: Optional[str] = None,
+                     set_current: bool = True) -> dict:
+        """Create a new empty COMSOL model.
+
+        The model has no component yet; ``model_create_component`` adds one and
+        creates its geometry sequence in the same call.
+
         Args:
-            name: Optional name for the model (auto-generated if not provided)
-            set_current: Whether to set this as the current active model (default: True)
-        
+            name: Model name (auto-generated when omitted)
+            set_current: Make the new model current (default True)
+
         Returns:
-            Model info including name, or error message
+            Model name.
         """
-        if not session_manager.is_connected:
-            return {"success": False, "error": "No active COMSOL session. Start with comsol_start first."}
-        
-        client = session_manager.client
-        if client is None:
-            return {"success": False, "error": "Client not available."}
-        
+        client, error = _require_client()
+        if error:
+            return error
         try:
             model = client.create(name)
-            model_name = session_manager.add_model(model)
-            
-            if set_current:
-                session_manager.set_current_model(model_name)
-            
-            return {
-                "success": True,
-                "model": {
-                    "name": model_name,
-                    "is_new": True,
-                }
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to create model: {str(e)}"}
-    
-    @mcp.tool()
+        except Exception as exc:
+            return fail(f"Failed to create model: {exc}")
+
+        model_name = session_manager.add_model(model)
+        if set_current:
+            session_manager.set_current_model(model_name)
+        return ok(model={"name": model_name, "is_new": True})
+
+    @mcp.tool(annotations=WRITE)
     def model_create_component(
         component_name: str = "comp1",
         space_dimension: int = 3,
-        model_name: Optional[str] = None
+        model_name: Optional[str] = None,
     ) -> dict:
-        """
-        Create a component in the model (required before adding geometry/physics).
+        """Create a component, together with its geometry sequence.
 
-        Components are containers for geometry, physics, materials, and mesh.
-        Must be created before adding geometry or physics. The space dimension
-        is set by the component's geometry sequence, which this tool creates
-        along with the component.
+        A component is the container for geometry, materials, physics and mesh, and
+        one must exist before any of those can be created. The space dimension is a
+        property of the geometry sequence, which this tool creates and builds.
 
         Args:
-            component_name: Name for the component (default: 'comp1')
-            space_dimension: Space dimension - 1=1D, 2=2D, 3=3D, 20=2D axisymmetric (default: 3)
+            component_name: Component tag (default 'comp1')
+            space_dimension: 1=1D, 2=2D, 3=3D, 20=2D axisymmetric
             model_name: Model name (default: current model)
 
         Returns:
-            Created component info including the geometry tag
+            Component tag, geometry tag and space dimension.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
+        model, error = require_model(model_name)
+        if error:
+            return error
 
-        dim_map = {1: (1, False), 2: (2, False), 3: (3, False), 20: (2, True)}
-        if space_dimension not in dim_map:
-            return {
-                "success": False,
-                "error": (
-                    f"Unsupported space dimension: {space_dimension}. "
-                    "Use 1, 2, 3, or 20 (2D axisymmetric)."
-                ),
-            }
+        dimension_map = {1: (1, False), 2: (2, False), 3: (3, False), 20: (2, True)}
+        if space_dimension not in dimension_map:
+            return fail(
+                f"Unsupported space dimension: {space_dimension}. "
+                "Use 1, 2, 3, or 20 (2D axisymmetric)."
+            )
 
+        geom_dim, axisymmetric = dimension_map[space_dimension]
         try:
-            jm = model.java
-            geom_dim, axisymmetric = dim_map[space_dimension]
-            comp = jm.component().create(component_name, True)
-            geom_tag = f"{component_name}_geom"
-            geom = comp.geom().create(geom_tag, geom_dim)
+            java = model.java
+            component = java.component().create(component_name, True)
+            geometry_tag = f"{component_name}_geom"
+            geometry = component.geom().create(geometry_tag, geom_dim)
             if axisymmetric:
-                geom.axisymmetric(True)
-            geom.run()
+                geometry.axisymmetric(True)
+            geometry.run()
+        except Exception as exc:
+            return fail(
+                f"Failed to create component '{component_name}': {exc}. "
+                f"Existing components: {jtags(model.java.component().tags())}"
+            )
 
-            return {
-                "success": True,
-                "component": component_name,
-                "geometry": geom_tag,
-                "space_dimension": space_dimension,
-                "axisymmetric": axisymmetric,
-                "model": model.name(),
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to create component: {str(e)}"}
-    
-    @mcp.tool()
-    def model_list_components(
-        model_name: Optional[str] = None
-    ) -> dict:
-        """
-        List all components in a model.
-        
-        Args:
-            model_name: Model name (default: current model)
-        
-        Returns:
-            List of component names
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
-        try:
-            jm = model.java
-            components = []
-            
-            for i in range(jm.component().size()):
-                comp = jm.component().get(i)
-                if comp is not None:
-                    components.append({
-                        "name": comp.tag(),
-                        "label": comp.label() if hasattr(comp, 'label') else comp.tag()
-                    })
-            
-            return {
-                "success": True,
-                "components": components,
-                "count": len(components),
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to list components: {str(e)}"}
-    
-    @mcp.tool()
+        return ok(
+            component=component_name,
+            geometry=geometry_tag,
+            space_dimension=space_dimension,
+            axisymmetric=axisymmetric,
+            model=model.name(),
+        )
+
+    @mcp.tool(annotations=WRITE)
     def model_save(
         model_name: Optional[str] = None,
         file_path: Optional[str] = None,
-        format: Optional[str] = None
+        format: Optional[str] = None,
     ) -> dict:
-        """
-        Save a COMSOL model to file.
-        
+        """Save a model to disk.
+
         Args:
-            model_name: Name of the model to save (default: current model)
-            file_path: Path to save to (default: original file path)
-            format: Save format - 'Comsol', 'Java', 'Matlab', or 'VBA' (default: Comsol/.mph)
-        
+            model_name: Model name (default: current model)
+            file_path: Target path (default: the model's own path)
+            format: 'Comsol', 'Java', 'Matlab', or 'VBA' (default Comsol/.mph)
+
         Returns:
-            Save confirmation with file path, or error message
+            Saved path and format.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
+        model, error = require_model(model_name)
+        if error:
+            return error
         try:
             model.save(path=file_path, format=format)
-            saved_path = file_path or model.file()
-            
-            return {
-                "success": True,
-                "model": model.name(),
-                "saved_to": str(saved_path),
-                "format": format or "Comsol",
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to save model: {str(e)}"}
-    
-    @mcp.tool()
+        except Exception as exc:
+            return fail(f"Failed to save model: {exc}")
+        return ok(
+            model=model.name(),
+            saved_to=str(file_path or model.file()),
+            format=format or "Comsol",
+        )
+
+    @mcp.tool(annotations=WRITE)
     def model_save_version(
         model_name: Optional[str] = None,
-        description: Optional[str] = None
+        description: Optional[str] = None,
     ) -> dict:
-        """
-        Save a model with a timestamp version suffix.
-        
-        Creates a new file with structured path: 
-        ./comsol_models/{model_name}/{model_name}_{timestamp}.mph
-        
-        Also saves a 'latest' copy: 
-        ./comsol_models/{model_name}/{model_name}_latest.mph
-        
-        Useful for version control and design iterations.
-        
+        """Save a timestamped version plus a ``_latest`` copy.
+
+        Writes ``comsol_models/<model>/<model>_<timestamp>.mph`` and
+        ``comsol_models/<model>/<model>_latest.mph``. Use this before a destructive
+        or uncertain step.
+
         Args:
-            model_name: Name of the model to save (default: current model)
-            description: Optional description for this version (stored in metadata)
-        
+            model_name: Model name (default: current model)
+            description: Optional note stored in the response
+
         Returns:
-            Save confirmation with versioned file path, or error message
+            Versioned path and latest path.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
+        model, error = require_model(model_name)
+        if error:
+            return error
+        name = model.name()
         try:
-            # Get model name for directory structure
-            name = model.name()
-            
-            # Generate versioned path using new structure
             versioned_path = generate_version_path(name)
-            
-            # Save versioned copy
             model.save(path=versioned_path)
-            
-            # Also save as 'latest'
             latest_path = generate_latest_path(name)
             model.save(path=latest_path)
-            
-            return {
-                "success": True,
-                "model": name,
-                "version_path": versioned_path,
-                "latest_path": latest_path,
-                "description": description,
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to save version: {str(e)}"}
-    
-    @mcp.tool()
+        except Exception as exc:
+            return fail(f"Failed to save version: {exc}")
+        return ok(
+            model=name,
+            version_path=versioned_path,
+            latest_path=latest_path,
+            description=description,
+        )
+
+    @mcp.tool(annotations=READ)
     def model_list() -> dict:
-        """
-        List all models currently loaded in the COMSOL session.
-        
+        """List the models loaded in the COMSOL session.
+
         Returns:
-            List of models with their names, file paths, and status
+            Models with name, file and COMSOL version, plus which is current.
         """
         if not session_manager.is_connected:
-            return {"success": False, "error": "No active COMSOL session."}
-        
-        models = session_manager.models
+            return fail("No active COMSOL session.")
         current = session_manager.current_model
-        
-        model_list = []
-        for name, model in models.items():
-            info = {
-                "name": name,
-                "is_current": name == current,
-            }
+        entries = []
+        for name, model in session_manager.models.items():
+            entry = {"name": name, "is_current": name == current}
             try:
-                info["file"] = model.file()
-                info["comsol_version"] = model.version()
+                entry["file"] = model.file()
+                entry["comsol_version"] = model.version()
             except Exception:
                 pass
-            model_list.append(info)
-        
-        return {
-            "success": True,
-            "models": model_list,
-            "count": len(model_list),
-            "current_model": current,
-        }
-    
-    @mcp.tool()
+            entries.append(entry)
+        return ok(models=entries, count=len(entries), current_model=current)
+
+    @mcp.tool(annotations=WRITE_IDEMPOTENT)
     def model_set_current(model_name: str) -> dict:
-        """
-        Set the current active model for subsequent operations.
-        
+        """Make a loaded model current.
+
+        Every tool that takes ``model_name`` defaults to the current model, so this
+        is what switches the default target.
+
         Args:
-            model_name: Name of the model to set as current
-        
+            model_name: Model name
+
         Returns:
-            Confirmation or error message
+            The new current model.
         """
-        if session_manager.set_current_model(model_name):
-            return {
-                "success": True,
-                "current_model": model_name,
-            }
-        return {
-            "success": False,
-            "error": f"Model not found: {model_name}"
-        }
-    
-    @mcp.tool()
+        if not session_manager.set_current_model(model_name):
+            return fail(
+                f"Model not found: {model_name}. "
+                f"Loaded: {list(session_manager.models)}"
+            )
+        return ok(current_model=model_name)
+
+    @mcp.tool(annotations=WRITE)
     def model_clone(
         model_name: Optional[str] = None,
         new_name: Optional[str] = None,
-        set_current: bool = False
+        set_current: bool = False,
     ) -> dict:
-        """
-        Clone a model to create a copy for comparison or modification.
-        
+        """Clone a model for comparison or for a risky variant.
+
         Args:
-            model_name: Name of the model to clone (default: current model)
-            new_name: Name for the cloned model (auto-generated if not provided)
-            set_current: Whether to set the clone as current model (default: False)
-        
+            model_name: Model to clone (default: current model)
+            new_name: Name for the clone (auto-generated when omitted)
+            set_current: Make the clone current (default False)
+
         Returns:
-            Info about the cloned model, or error message
+            Original name, clone name and current model.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
+        model, error = require_model(model_name)
+        if error:
+            return error
+        client = session_manager.client
+        if client is None:
+            return fail("The COMSOL client is not available; restart the session.")
         try:
-            client = session_manager.client
-            if client is None:
-                return {"success": False, "error": "Client not available."}
-            
             java_model = model.java.createCopy()
             if new_name:
                 java_model.label(new_name)
-            
-            cloned_model = mph.Model(java_model)
-            clone_name = session_manager.add_model(cloned_model)
-            
+            cloned = mph.Model(java_model)
+            clone_name = session_manager.add_model(cloned)
             if set_current:
                 session_manager.set_current_model(clone_name)
-            
-            return {
-                "success": True,
-                "original": model.name(),
-                "clone": clone_name,
-                "is_current": clone_name == session_manager.current_model,
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Failed to clone model: {str(e)}"}
-    
-    @mcp.tool()
+        except Exception as exc:
+            return fail(f"Failed to clone model: {exc}")
+        return ok(
+            original=model.name(),
+            clone=clone_name,
+            is_current=clone_name == session_manager.current_model,
+        )
+
+    @mcp.tool(annotations=DESTROY)
     def model_remove(model_name: str) -> dict:
-        """
-        Remove a model from memory.
-        
+        """Remove a model from memory.
+
+        Unsaved changes are discarded. Call ``model_save`` first.
+
         Args:
-            model_name: Name of the model to remove
-        
+            model_name: Model name
+
         Returns:
-            Confirmation or error message
+            Confirmation and the remaining current model.
         """
-        if model_name == session_manager.current_model:
-            new_current = None
-            for name in session_manager.models.keys():
-                if name != model_name:
-                    new_current = name
-                    break
-        
         if session_manager.remove_model(model_name):
-            return {
-                "success": True,
-                "removed": model_name,
-                "current_model": session_manager.current_model,
-            }
-        return {
-            "success": False,
-            "error": f"Failed to remove model: {model_name}"
-        }
-    
-    @mcp.tool()
-    def model_inspect(model_name: Optional[str] = None) -> dict:
-        """
-        Get detailed information about a model's structure and contents.
-        
+            return ok(
+                removed=model_name,
+                current_model=session_manager.current_model,
+            )
+        return fail(
+            f"Failed to remove model '{model_name}'. "
+            f"Loaded: {list(session_manager.models)}"
+        )
+
+    @mcp.tool(annotations=READ)
+    def model_list_components(model_name: Optional[str] = None) -> dict:
+        """List the components in a model.
+
         Args:
-            model_name: Name of the model to inspect (default: current model)
-        
+            model_name: Model name (default: current model)
+
         Returns:
-            Detailed model structure including parameters, physics, studies, etc.
+            Component tags and labels.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {
-                "success": False,
-                "error": f"Model not found: {model_name or 'no current model'}"
-            }
-        
+        model, error = require_model(model_name)
+        if error:
+            return error
+        try:
+            listing = model.java.component()
+            components = [
+                {
+                    "name": str(component.tag()),
+                    "label": str(component.label()),
+                }
+                for component in (
+                    listing.get(i) for i in range(listing.size())
+                )
+                if component is not None
+            ]
+        except Exception as exc:
+            return fail(f"Failed to list components: {exc}")
+        return ok(components=components, count=len(components))
+
+    @mcp.tool(annotations=READ)
+    def model_inspect(model_name: Optional[str] = None) -> dict:
+        """List every branch of a model's tree by name.
+
+        Cheaper than ``audit_model`` because it reads names only. Use it to get
+        oriented, then ``audit_model`` when you need properties and selections.
+
+        Args:
+            model_name: Model name (default: current model)
+
+        Returns:
+            Branch names in Model Builder order, plus any reported problems.
+        """
+        model, error = require_model(model_name)
+        if error:
+            return error
         try:
             info = {
                 "name": model.name(),
@@ -464,11 +398,10 @@ def register_model_tools(mcp: FastMCP) -> None:
                 "exports": model.exports(),
                 "modules": model.modules(),
             }
-            
             problems = model.problems()
-            if problems:
-                info["problems"] = problems
-            
-            return {"success": True, "model": info}
-        except Exception as e:
-            return {"success": False, "error": f"Failed to inspect model: {str(e)}"}
+        except Exception as exc:
+            return fail(f"Failed to inspect model: {exc}")
+        result = ok(model=info)
+        if problems:
+            result["problems"] = problems
+        return result

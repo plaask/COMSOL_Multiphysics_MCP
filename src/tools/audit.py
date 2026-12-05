@@ -16,117 +16,22 @@ from typing import Optional
 
 from mcp.server.fastmcp import FastMCP
 
-from .session import session_manager
+from ._annotations import READ, WRITE
+from ._common import (
+    dump_node as _dump_node,
+    jprops as _jprops,
+    jtags as _jtags,
+    require_model,
+    selection_info as _selection_info,
+    walk_features as _walk_features,
+)
+from ._envelope import fail, ok
 
 # All audit sections in canonical order
 AUDIT_SECTIONS = (
     'parameters', 'functions', 'components', 'global_variables',
     'studies', 'solvers', 'batches', 'results',
 )
-
-
-# ---------------------------------------------------------------------------
-# Java/jpype helpers
-# ---------------------------------------------------------------------------
-
-def _jtags(arr) -> list:
-    """Java String[] -> list[str]"""
-    return [str(arr[i]) for i in range(len(arr))]
-
-
-def _jprops(java) -> tuple[dict, list]:
-    """Read every property of a node. Single failures are collected, not raised."""
-    props, failed = {}, []
-    if not hasattr(java, 'properties'):
-        return props, failed
-    from mph.node import get as mph_get  # getValueType + typed getters
-    try:
-        names = _jtags(java.properties())
-    except Exception as e:
-        return props, [f'properties(): {e}']
-    for name in names:
-        try:
-            val = mph_get(java, name)
-            s = json.dumps(val, ensure_ascii=False, default=str)
-            if len(s) > 400:  # truncate huge arrays (mesh coords etc.)
-                val = f'<{len(s)} chars truncated>'
-            props[name] = val
-        except Exception as e:
-            failed.append(f'{name}: {e}')
-    return props, failed
-
-
-def _selection_info(java):
-    """Resolve node selection: named selection / manual entity numbers."""
-    try:
-        sel = java.selection()
-    except Exception:
-        return None
-    try:
-        named = str(sel.named())
-        if named:
-            return {'named': named}
-    except Exception:
-        pass
-    for dim in (3, 2, 1, 0):
-        try:
-            e = sel.entities(dim)
-            if e is not None and len(e):
-                return {'dim': dim, 'entities': [int(x) for x in e]}
-        except Exception:
-            continue
-    return None
-
-
-def _dump_node(java, kind: str, with_selection: bool = True) -> dict:
-    d = {'kind': kind}
-    try:
-        d['tag'] = str(java.tag())
-    except Exception:
-        d['tag'] = '?'
-    try:
-        d['label'] = str(java.label())
-    except Exception:
-        d['label'] = '?'
-    try:
-        d['type'] = str(java.getType())
-    except Exception:
-        pass
-    try:
-        d['active'] = bool(java.isActive())
-    except Exception:
-        pass
-    props, pfail = _jprops(java)
-    if props:
-        d['props'] = props
-    if pfail:
-        d['prop_read_failures'] = pfail
-    if with_selection:
-        si = _selection_info(java)
-        if si:
-            d['selection'] = si
-    return d
-
-
-def _walk_features(container, errors: list) -> list:
-    """Recursively walk a feature tree (physics/solver/plot features)."""
-    out = []
-    try:
-        tags = _jtags(container.feature().tags())
-    except Exception as e:
-        errors.append(f'feature().tags(): {e}')
-        return out
-    for t in tags:
-        try:
-            feat = container.feature(t)
-            d = _dump_node(feat, 'feature')
-            subs = _walk_features(feat, errors)
-            if subs:
-                d['features'] = subs
-            out.append(d)
-        except Exception as e:
-            errors.append(f'feature {t}: {e}')
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -734,238 +639,138 @@ def list_physics_features_deep(model, physics_name: str, include_details: bool =
 
 
 # ---------------------------------------------------------------------------
-# MCP tool registration
+# Registration
 # ---------------------------------------------------------------------------
 
-def register_audit_tools(mcp: FastMCP) -> None:
-    """Register audit/diff/export tools with the MCP server."""
+def register(mcp: FastMCP) -> None:
+    """Register the audit_* tools."""
 
-    @mcp.tool()
-    def model_audit(
+    @mcp.tool(annotations=READ)
+    def audit_model(
         model_name: Optional[str] = None,
         output_dir: Optional[str] = None,
         sections: Optional[list] = None,
     ) -> dict:
-        """
-        Exhaustively audit a model: every node, property, nested sub-feature,
-        boundary selection and disabled-feature flag, walking the full model
-        tree by tag. Unlike model_inspect (name lists only), this captures
-        everything — designed to eliminate AI blind spots.
+        """Walk the whole model tree and write a full report.
 
-        Writes <model>_audit.json (machine-readable) and <model>_audit.md
-        (human/AI-readable) next to the model file (or into output_dir).
-        Returns summary statistics and file paths, NOT the full content —
-        open the files for details.
+        Captures every node, property, nested sub-feature, selection and
+        disabled-feature flag, by tag. ``model_inspect`` returns branch names only;
+        this is the tool that removes blind spots.
+
+        Writes ``<model>_audit.json`` (machine-readable) and ``<model>_audit.md``
+        next to the model file, or into ``output_dir``. The response carries
+        summary statistics and the two paths, not the content — read the files.
+
+        Standard verification loop: ``audit_model`` before a change, make the
+        change, ``audit_model`` again, then ``audit_diff`` the two files to see
+        exactly what moved.
 
         Args:
             model_name: Model to audit (default: current model)
-            output_dir: Directory for report files (default: alongside model file)
-            sections: Optional filter, e.g. ['physics','studies','solvers'].
-                      Choices: parameters, functions, components, global_variables,
-                      studies, solvers, batches, results. Default: all.
+            output_dir: Directory for the report files (default: next to the model)
+            sections: Optional subset, e.g. ['components', 'studies', 'solvers'].
+                Choices: parameters, functions, components, global_variables,
+                studies, solvers, batches, results. Default: all.
 
         Returns:
-            Audit stats (node/property/error counts), file paths, error list
+            Node/property counts, the error list, and both file paths.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {"success": False,
-                    "error": f"Model not found: {model_name or 'no current model'}"}
+        model, error = require_model(model_name)
+        if error:
+            return error
 
         try:
             data = audit_model(model, sections=sections)
             outdir = Path(output_dir) if output_dir else None
             if outdir is None:
                 base = model.file()
-                outdir = (Path(base).parent if base else Path('.')) / f"{model.name()}_audit"
+                outdir = (Path(base).parent if base else Path(".")) / f"{model.name()}_audit"
             outdir.mkdir(parents=True, exist_ok=True)
-            jpath = outdir / f"{model.name()}_audit.json"
-            mpath = outdir / f"{model.name()}_audit.md"
-            jpath.write_text(json.dumps(data, ensure_ascii=False, indent=1, default=str),
-                             encoding='utf-8')
-            mpath.write_text(audit_to_markdown(data), encoding='utf-8')
-            st = data['audit_stats']
-            return {
-                'success': True,
-                'stats': {k: v for k, v in st.items() if k != 'errors'},
-                'errors': st['errors'],
-                'json_file': str(jpath),
-                'markdown_file': str(mpath),
-                'note': 'Full content in the two files above; read them for details.',
-            }
-        except Exception as e:
-            return {'success': False, 'error': f'Audit failed: {e}'}
+            json_path = outdir / f"{model.name()}_audit.json"
+            markdown_path = outdir / f"{model.name()}_audit.md"
+            json_path.write_text(
+                json.dumps(data, ensure_ascii=False, indent=1, default=str),
+                encoding="utf-8",
+            )
+            markdown_path.write_text(audit_to_markdown(data), encoding="utf-8")
+        except Exception as exc:
+            return fail(f"Audit failed: {exc}")
 
-    @mcp.tool()
-    def model_diff(
+        stats = data["audit_stats"]
+        result = ok(
+            stats={key: value for key, value in stats.items() if key != "errors"},
+            json_file=str(json_path),
+            markdown_file=str(markdown_path),
+            note="The full content is in those two files; open them for detail.",
+        )
+        if stats["errors"]:
+            result["errors"] = stats["errors"]
+        return result
+
+    @mcp.tool(annotations=READ)
+    def audit_diff(
         audit_file_old: str,
         audit_file_new: str,
         max_items: int = 100,
     ) -> dict:
-        """
-        Structurally diff two audit JSON files (from model_audit): added/removed
-        nodes and properties, and changed property values (old vs new).
+        """Structurally diff two audit JSON files.
 
-        Standard workflow: run model_audit before modifying a model, modify it
-        (via MCP tools or GUI), run model_audit again, then model_diff the two
-        files to verify exactly what changed — nothing slips through unnoticed.
+        Reports added and removed nodes and properties, plus changed property
+        values with their old and new state.
 
         Args:
-            audit_file_old: Path to the earlier *_audit.json
-            audit_file_new: Path to the later *_audit.json
-            max_items: Max items per change category in the response (default 100)
+            audit_file_old: Path to the earlier ``*_audit.json``
+            audit_file_new: Path to the later ``*_audit.json``
+            max_items: Cap per change category in the response (default 100)
 
         Returns:
-            Change lists: added_nodes, removed_nodes, added_props,
-            removed_props, changed_props (with old/new values), summary line
+            added_nodes, removed_nodes, added_props, removed_props,
+            changed_props and a summary line.
         """
         try:
-            a = json.loads(Path(audit_file_old).read_text(encoding='utf-8'))
-            b = json.loads(Path(audit_file_new).read_text(encoding='utf-8'))
-            return {'success': True, 'old': a.get('model'), 'new': b.get('model'),
-                    **diff_audits(a, b, max_items=max_items)}
-        except Exception as e:
-            return {'success': False, 'error': f'Diff failed: {e}'}
+            before = json.loads(Path(audit_file_old).read_text(encoding="utf-8"))
+            after = json.loads(Path(audit_file_new).read_text(encoding="utf-8"))
+        except Exception as exc:
+            return fail(
+                f"Diff failed: {exc}. Both arguments must be audit JSON files "
+                "written by audit_model."
+            )
+        return ok(
+            old=before.get("model"),
+            new=after.get("model"),
+            **diff_audits(before, after, max_items=max_items),
+        )
 
-    @mcp.tool()
-    def model_export_java(
+    @mcp.tool(annotations=WRITE)
+    def audit_export_java(
         model_name: Optional[str] = None,
         output_path: Optional[str] = None,
         decode_unicode: bool = True,
     ) -> dict:
-        """
-        Export the model as Java API source code (the equivalent of the GUI's
-        File > Export > Model Java-file). Every GUI setting maps to one API
-        call, so this shows exactly how to reproduce/modify the model in code.
+        """Export the model as Java API source, as File > Export > Model Java-file does.
 
-        With decode_unicode=True (default) also writes *_readable.java where
-        \\uXXXX escapes are converted back to readable characters (COMSOL
-        exports non-ASCII labels as escapes).
+        Every GUI setting maps to one API call, so this shows how to reproduce or
+        modify the model in code — and it is the practical way to discover exact
+        feature type and property names for a GUI-built example.
 
-        Note: prefer model_audit for reading current state — .java exports can
-        contain historical set() replay (same property set several times, last
-        one wins), whereas model_audit reads final effective values.
+        With ``decode_unicode`` (the default) it also writes ``*_readable.java``
+        with ``\\uXXXX`` escapes converted back, because COMSOL escapes non-ASCII
+        labels.
+
+        Prefer ``audit_model`` for reading current state: a .java export replays
+        history, so the same property may be set several times, while
+        ``audit_model`` reports the effective final value.
 
         Args:
             model_name: Model to export (default: current model)
             output_path: Output .java path (default: next to the model file)
-            decode_unicode: Also write a decoded *_readable.java copy (default True)
+            decode_unicode: Also write a decoded copy (default True)
 
         Returns:
-            Paths to exported files and line count
+            Exported file paths and line count.
         """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {"success": False,
-                    "error": f"Model not found: {model_name or 'no current model'}"}
-        return export_java(model, output_path=output_path, decode_unicode=decode_unicode)
-
-
-# ---------------------------------------------------------------------------
-# Geometry boundary location info
-# ---------------------------------------------------------------------------
-
-def geometry_boundary_info_core(model, geom_tag: Optional[str] = None,
-                                component_tag: Optional[str] = None) -> dict:
-    """Per-boundary measure + adjacency + geometry bounding box.
-
-    Gives the AI spatial context for boundary numbers: how long each boundary
-    is, which domains it separates, and the overall extent of the geometry —
-    enough to reason about 'bottom edge / inlet side' without guessing.
-    """
-    import jpype
-    m = model.java
-    ct = component_tag or _jtags(m.component().tags())[0]
-    comp = m.component(ct)
-    gt = geom_tag or _jtags(comp.geom().tags())[0]
-    g = comp.geom(gt)
-    JInt = jpype.JArray(jpype.JInt)
-
-    info = {'component': ct, 'geometry': gt}
-    try:
-        info['space_dim'] = int(g.getSDim())
-    except Exception:
-        pass
-    try:
-        box = [float(x) for x in g.getBoundingBox()]
-        names = ['xmin', 'xmax', 'ymin', 'ymax', 'zmin', 'zmax'][:len(box)]
-        info['bounding_box'] = dict(zip(names, box))
-    except Exception as e:
-        info['bounding_box_error'] = str(e)
-    try:
-        info['length_unit'] = str(g.lengthUnit())
-    except Exception:
-        pass
-
-    boundaries = []
-    try:
-        nb = int(g.getNBoundaries())
-        lengths = None
-        try:
-            gm = g.measure()
-            arr = gm.getLength(JInt(list(range(1, nb + 1))))
-            lengths = [float(arr[i]) for i in range(len(arr))]
-        except Exception:
-            pass
-        adjacency = None
-        try:
-            adj = g.getAdj(1, 2)  # boundary -> adjacent domains, all at once
-            adjacency = [[int(x) for x in adj[i]] for i in range(len(adj))]
-        except Exception:
-            pass
-        for i in range(1, nb + 1):
-            b = {'boundary': i}
-            if lengths:
-                b['measure'] = lengths[i - 1]
-            if adjacency and i <= len(adjacency):
-                b['adjacent_domains'] = adjacency[i - 1]
-            boundaries.append(b)
-        info['boundaries'] = boundaries
-        info['boundary_count'] = nb
-        if not lengths:
-            info['measure_note'] = ('per-boundary measure not exposed by the client API; '
-                                    'derive sizes from bounding_box and geometry features '
-                                    'in model_audit output')
-    except Exception as e:
-        info['boundary_error'] = str(e)
-
-    try:
-        info['domain_count'] = int(g.getNDomains())
-    except Exception:
-        pass
-    return {'success': True, **info}
-
-
-def register_boundary_info_tool(mcp: FastMCP) -> None:
-    """Register the geometry boundary location tool."""
-
-    @mcp.tool()
-    def geometry_boundary_info(
-        geom_tag: Optional[str] = None,
-        component_tag: Optional[str] = None,
-        model_name: Optional[str] = None,
-    ) -> dict:
-        """
-        Spatial context for geometry boundary numbers: overall bounding box
-        (xmin/xmax/ymin/ymax), per-boundary measure (length in 2D), and which
-        domains each boundary is adjacent to. Use this to reason about which
-        boundary is which physical surface (e.g. long bottom edge = cathode
-        roll) instead of guessing boundary numbers.
-
-        Args:
-            geom_tag: Geometry tag (default: first geometry)
-            component_tag: Component tag (default: first component)
-            model_name: Model name (default: current model)
-
-        Returns:
-            Bounding box, length unit, per-boundary measure + adjacent domains
-        """
-        model = session_manager.get_model(model_name)
-        if model is None:
-            return {"success": False,
-                    "error": f"Model not found: {model_name or 'no current model'}"}
-        try:
-            return geometry_boundary_info_core(model, geom_tag=geom_tag,
-                                               component_tag=component_tag)
-        except Exception as e:
-            return {'success': False, 'error': str(e)}
+        model, error = require_model(model_name)
+        if error:
+            return error
+        return export_java(model, output_path=output_path,
+                           decode_unicode=decode_unicode)

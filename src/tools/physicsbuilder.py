@@ -1,28 +1,28 @@
-"""Physics Builder tools: generate and register custom physics interfaces.
+"""Physics Builder support: generate and register custom physics interfaces.
 
-Built on the reverse-engineered .mphphb format (case comsol63-install-re,
-E-007): a custom physics interface is a plain-XML PhysicsBuilder design.
-These tools wrap the two-step workflow validated live on COMSOL 6.3:
+This module holds no MCP tools; the three ``physics_builder_*`` tools live in
+``physics.py`` next to the other physics entry points. What lives here is the
+reverse-engineered .mphphb handling (case comsol63-install-re, E-007): a custom
+physics interface is a plain-XML PhysicsBuilder design, and the two-step workflow
+was validated live on COMSOL 6.3.
 
-1. ``physicsbuilder_generate`` - surgically derives a new interface from a
-   bundled template (the SchrodingerEquation demo shipped with every COMSOL
-   install): rename type/label/field variable, replace the weak-form
-   expression, rename the template's three user inputs (mu -> diffusivity,
-   V -> source, psi0 -> boundary value) with sane units/defaults.
-2. ``physicsbuilder_register`` / ``physicsbuilder_status`` - manage the
-   ``physicsbuilder.settings.developmentfiles`` preference (comma-separated
-   paths) in BOTH comsol.prefs and comsolserver.prefs, with
-   ``usebuilder=on`` (COMSOL booleans are on/off; ``true`` is silently
-   ignored). Registration is read at session start: restart the COMSOL
-   session, then ``physics().create(tag, typename, geom)`` works like any
-   built-in interface.
+1. Derive a new interface from the bundled template (the SchrodingerEquation demo
+   shipped with every COMSOL install): rename type/label/field variable, replace
+   the weak-form expression, rename the template's three user inputs
+   (mu -> diffusivity, V -> source, psi0 -> boundary value) with sane units and
+   defaults.
+2. Manage the ``physicsbuilder.settings.developmentfiles`` preference
+   (comma-separated paths) in BOTH comsol.prefs and comsolserver.prefs, with
+   ``usebuilder=on`` (COMSOL booleans are on/off; ``true`` is silently ignored).
+   Registration is read at session start: restart COMSOL, then
+   ``physics().create(tag, typename, geom)`` works like a built-in interface.
 
-Caveats (documented, by design of the thin v1):
-- models using a custom physics do NOT embed its definition - the .mphphb
-  must be registered on any machine that opens the model;
+Caveats, by design of this thin layer:
+- models using a custom physics do NOT embed its definition, so the .mphphb must
+  be registered on any machine that opens the model;
 - the template's PhysicsArea (Model Wizard category) is kept unchanged;
-- complex interfaces (multiple fields, separate BC features) need manual
-  editing of the generated file - the format reference is
+- complex interfaces (multiple fields, separate BC features) need manual editing
+  of the generated file; the format reference is
   doc/pdf/COMSOL_Multiphysics/COMSOL_PhysicsBuilderManual.pdf.
 """
 
@@ -232,54 +232,3 @@ def physicsbuilder_status() -> dict:
                                  if e.strip()],
         }
     return out
-
-
-def register_physicsbuilder_tools(mcp) -> None:
-    """Register physicsbuilder tools with the MCP server."""
-
-    @mcp.tool()
-    def physicsbuilder_generate(filepath: str, typename: str, label: str,
-                                field_variable: str, weak_expression: str,
-                                diffusivity_param: str = "D",
-                                source_param: str = "f",
-                                boundary_param: str = "u0",
-                                extra_substitutions: Optional[dict] = None) -> dict:
-        """Generate a custom physics interface (.mphphb) from the validated
-        template - then call physicsbuilder_register and restart the session.
-
-        The template carries one dependent variable, one weak-form domain
-        equation, two domain inputs (diffusivity D, source f), one Dirichlet
-        boundary group (value u0) and a zero-flux default. Example weak form
-        for steady diffusion: "D*\\u2207u\\u00b7test(\\u2207u)-f*test(u)".
-
-        Args:
-            filepath: output .mphphb path.
-            typename: interface type for physics().create (CamelCase, e.g. "MyDiffusion").
-            label: display name (e.g. "My Steady Diffusion").
-            field_variable: dependent variable name (e.g. "u").
-            weak_expression: COMSOL weak-form string referencing the field
-                variable, diffusivity/source params, and test(...).
-            diffusivity_param/source_param/boundary_param: rename the
-                template inputs if you prefer other symbols.
-            extra_substitutions: optional {old: new} replacements applied to
-                all property values (e.g. retitle leftovers).
-        """
-        return generate_mphphb(filepath, typename, label, field_variable,
-                               weak_expression, diffusivity_param,
-                               source_param, boundary_param,
-                               extra_substitutions=extra_substitutions)
-
-    @mcp.tool()
-    def physicsbuilder_register(filepath: str) -> dict:
-        """Register a .mphphb as a development file in BOTH comsol.prefs and
-        comsolserver.prefs (physicsbuilder.settings.developmentfiles +
-        usebuilder=on). Restart the COMSOL session afterwards - registration
-        is only read at session start. Models using the custom physics need
-        it registered on every machine that opens them."""
-        return register_mphphb(filepath)
-
-    @mcp.tool()
-    def physicsbuilder_status() -> dict:
-        """Show current Physics Builder registration state (development files
-        and usebuilder flag in comsol.prefs / comsolserver.prefs)."""
-        return physicsbuilder_status()
